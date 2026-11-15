@@ -1,0 +1,340 @@
+#!/bin/bash
+set -euo pipefail
+unset LD_LIBRARY_PATH LD_PRELOAD
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKSPACE_NAME="$(openssl rand -hex 7)"
+WORKSPACE_DIR="${TMPDIR:-/tmp}/graft-sandbox-$WORKSPACE_NAME"
+
+KEEP_WORKSPACE=0
+ALLOW_NET=0
+CUSTOM_CMD=""
+PKGMGR_BIN=""
+REPO_DIR=""
+
+usage() {
+    cat << 'EOF'
+Usage: graft_sb [OPTIONS] <pkgmgr-binary> [packages-dir]
+
+Creates an isolated bubblewrap environment with a clean, writable LFS-style
+root filesystem to test a statically linked package manager.
+
+Options:
+  --keep              Preserve the sandbox rootfs after exiting for inspection
+  --net               Enable network access inside the sandbox (disabled by default)
+  -c, --command CMD   Run CMD non-interactively and exit (useful for test suites)
+  -h, --help          Show this help message
+
+Examples:
+  graft_sb ./target/x86_64-unknown-linux-musl/debug/graft
+  graft_sb --keep ./target/release/graft ./built-packages
+  graft_sb -c "graft install /repo/zlib-1.3.1.tar.zst" ./target/release/graft ./packages
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --keep)
+            KEEP_WORKSPACE=1
+            shift
+            ;;
+        --net)
+            ALLOW_NET=1
+            shift
+            ;;
+        -c|--command)
+            CUSTOM_CMD="${2:-}"
+            if [ -z "$CUSTOM_CMD" ]; then
+                echo "Error: --command requires an argument." >&2
+                exit 1
+            fi
+            shift 2
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "Error: Unknown option '$1'" >&2
+            usage >&2
+            exit 1
+            ;;
+        *)
+            if [ -z "$PKGMGR_BIN" ]; then
+                PKGMGR_BIN="$1"
+            elif [ -z "$REPO_DIR" ]; then
+                REPO_DIR="$1"
+            else
+                echo "Error: Unexpected argument '$1'" >&2
+                usage >&2
+                exit 1
+            fi
+            shift
+            ;;
+    esac
+done
+
+if [ -z "$PKGMGR_BIN" ]; then
+    echo "Error: Path to your package manager binary is required." >&2
+    usage >&2
+    exit 1
+fi
+
+if ! command -v bwrap >/dev/null 2>&1; then
+    echo "Error: 'bwrap' (bubblewrap) is not installed or not in PATH." >&2
+    exit 1
+fi
+
+if [ ! -f "$PKGMGR_BIN" ] || [ ! -x "$PKGMGR_BIN" ]; then
+    echo "Error: Package manager binary '$PKGMGR_BIN' does not exist or is not executable." >&2
+    exit 1
+fi
+
+PKGMGR_REAL="$(realpath -m "$PKGMGR_BIN")"
+PKGMGR_NAME="$(basename "$PKGMGR_REAL")"
+
+is_dynamically_linked() {
+    local bin="$1"
+    if command -v readelf >/dev/null 2>&1; then
+        readelf -l "$bin" 2>/dev/null | grep -q 'INTERP'
+    else
+        local out
+        out="$(ldd "$bin" 2>&1 || true)"
+        [[ "$out" != *"not a dynamic executable"* && "$out" != *"statically linked"* ]]
+    fi
+}
+
+if is_dynamically_linked "$PKGMGR_REAL"; then
+    echo "Warning: '$PKGMGR_NAME' appears to be dynamically linked." >&2
+    echo "         It will fail to execute inside the empty LFS rootfs unless built statically" >&2
+    echo "         (e.g., --target x86_64-unknown-linux-musl or RUSTFLAGS='-C target-feature=+crt-static')." >&2
+fi
+
+if [ -n "$REPO_DIR" ]; then
+    if [ ! -d "$REPO_DIR" ]; then
+        echo "Error: Packages directory '$REPO_DIR' does not exist." >&2
+        exit 1
+    fi
+    REPO_REAL="$(realpath -m "$REPO_DIR")"
+fi
+
+cleanup() {
+    if [ "$KEEP_WORKSPACE" -eq 0 ] && [ -d "$WORKSPACE_DIR" ]; then
+        rm -rf "$WORKSPACE_DIR"
+    fi
+}
+trap cleanup EXIT
+
+ROOTFS_DIR="$WORKSPACE_DIR/rootfs"
+HOST_BIN_DIR="$WORKSPACE_DIR/host-bin"
+
+mkdir -p "$ROOTFS_DIR"/{bin,sbin,lib,lib64,etc,opt,root,home,tmp,run,var,host}
+mkdir -p "$ROOTFS_DIR"/usr/{bin,sbin,lib,include,share,local}
+mkdir -p "$ROOTFS_DIR"/usr/local/{bin,sbin,lib,share}
+mkdir -p "$ROOTFS_DIR"/var/{lib,log,cache,tmp}
+mkdir -p "$HOST_BIN_DIR"
+
+cat << 'EOF' > "$ROOTFS_DIR/etc/passwd"
+root:x:0:0:root:/root:/bin/sh
+nobody:x:65534:65534:Unprivileged User:/nonexistent:/bin/false
+EOF
+
+cat << 'EOF' > "$ROOTFS_DIR/etc/group"
+root:x:0:
+wheel:x:10:root
+nogroup:x:65534:
+EOF
+
+cat << 'EOF' > "$ROOTFS_DIR/etc/nsswitch.conf"
+passwd: files
+group: files
+shadow: files
+hosts: files dns
+EOF
+
+cat << 'EOF' > "$ROOTFS_DIR/etc/hosts"
+127.0.0.1   localhost graft-sandbox
+::1         localhost graft-sandbox
+EOF
+
+cat << 'EOF' > "$ROOTFS_DIR/etc/os-release"
+NAME="Linux From Scratch (Sandbox)"
+VERSION="12.x-test"
+ID=lfs
+PRETTY_NAME="Linux From Scratch Package Sandbox"
+EOF
+
+cat << 'EOF' > "$ROOTFS_DIR/etc/ld.so.conf"
+/lib
+/lib64
+/usr/lib
+/usr/lib64
+/usr/local/lib
+EOF
+
+# Seed the active terminal's terminfo entry as a regular writable file so
+# ncurses finds it even when ignoring TERMINFO_DIRS as root (uid 0)
+TERM_NAME="${TERM:-xterm-256color}"
+TERM_SUBDIR="${TERM_NAME:0:1}"
+IFS=':' read -ra HOST_TERMINFO_PATHS <<< "${TERMINFO:-}:${TERMINFO_DIRS:-}:$HOME/.terminfo:/etc/terminfo:/lib/terminfo:/usr/share/terminfo:/usr/share/misc/terminfo"
+
+for tdir in "${HOST_TERMINFO_PATHS[@]}"; do
+    [ -z "$tdir" ] && continue
+    if [ -f "$tdir/$TERM_SUBDIR/$TERM_NAME" ]; then
+        mkdir -p "$ROOTFS_DIR/etc/terminfo/$TERM_SUBDIR" "$ROOTFS_DIR/usr/share/terminfo/$TERM_SUBDIR"
+        cp "$tdir/$TERM_SUBDIR/$TERM_NAME" "$ROOTFS_DIR/etc/terminfo/$TERM_SUBDIR/$TERM_NAME"
+        cp "$tdir/$TERM_SUBDIR/$TERM_NAME" "$ROOTFS_DIR/usr/share/terminfo/$TERM_SUBDIR/$TERM_NAME"
+        break
+    fi
+done
+
+BWRAP_HOST_ARGS=()
+declare -A SEEN_LIBS
+declare -A SEEN_INTERPS
+PRIMARY_INTERP=""
+
+HOST_TOOLS=(
+    bash ls cat cp mv rm mkdir
+    rmdir ln chmod chown stat
+    readlink realpath find grep
+    tar gzip xz zstd sha256sum
+    head tail wc id env readelf
+    objdump tput clear ping
+)
+
+bind_host_lib() {
+    local real_lib="$1"
+    local name="$2"
+    if [ -z "${SEEN_LIBS[$name]:-}" ]; then
+        BWRAP_HOST_ARGS+=("--ro-bind" "$real_lib" "/host/lib/$name")
+        SEEN_LIBS[$name]=1
+    fi
+}
+
+for tool in "${HOST_TOOLS[@]}"; do
+    tool_path="$(command -v "$tool" 2>/dev/null || true)"
+    [ -z "$tool_path" ] && continue
+
+    tool_real="$(realpath -m "$tool_path")"
+    # Only bind compiled ELF binaries (skip shell script wrappers)
+    magic="$(LC_ALL=C head -c 2 "$tool_real" 2>/dev/null || true)"
+    [[ "$magic" != $'\x7fE' ]] && continue
+
+    BWRAP_HOST_ARGS+=("--ro-bind" "$tool_real" "/host/libexec/$tool")
+
+    while IFS= read -r line; do
+        if [[ "$line" =~ ^[[:space:]]*(/[^[:space:]]+) ]]; then
+            # Program interpreter (PT_INTERP), with or without a '=>' target
+            interp="${BASH_REMATCH[1]}"
+            if [ -e "$interp" ]; then
+                real_interp="$(realpath -m "$interp")"
+                if [ -z "${SEEN_INTERPS[$interp]:-}" ]; then
+                    mkdir -p "$ROOTFS_DIR$(dirname "$interp")"
+                    BWRAP_HOST_ARGS+=("--ro-bind" "$real_interp" "$interp")
+                    SEEN_INTERPS[$interp]=1
+                    [ -z "$PRIMARY_INTERP" ] && PRIMARY_INTERP="$interp"
+                fi
+                bind_host_lib "$real_interp" "$(basename "$interp")"
+            fi
+        elif [[ "$line" =~ ^[[:space:]]*([^[:space:]]+)[[:space:]]+=\>[[:space:]]+(/[^[:space:]]+) ]]; then
+            soname="${BASH_REMATCH[1]}"
+            lib_path="${BASH_REMATCH[2]}"
+            if [ -e "$lib_path" ]; then
+                real_lib="$(realpath -m "$lib_path")"
+                # Bind under BOTH the exact DT_NEEDED soname and the resolved basename
+                bind_host_lib "$real_lib" "$soname"
+                bind_host_lib "$real_lib" "$(basename "$lib_path")"
+            fi
+        fi
+    done < <(ldd "$tool_real" 2>/dev/null || true)
+done
+
+if [ -z "$PRIMARY_INTERP" ]; then
+    echo "Error: Could not detect host ELF dynamic linker via ldd." >&2
+    exit 1
+fi
+
+TRAMPOLINE_SRC="$SCRIPT_DIR/trampoline.c"
+HOST_CC="$(command -v cc || command -v gcc || command -v clang || true)"
+
+if [ -n "$HOST_CC" ] && [ -f "$TRAMPOLINE_SRC" ]; then
+    HAS_ARGV0=0
+    if "$PRIMARY_INTERP" --help 2>&1 | grep -q -- '--argv0'; then
+        HAS_ARGV0=1
+    fi
+
+    "$HOST_CC" -O2 \
+        -DPRIMARY_INTERP="\"$PRIMARY_INTERP\"" \
+        -DHAS_ARGV0="$HAS_ARGV0" \
+        -Wl,-rpath,/host/lib \
+        "$TRAMPOLINE_SRC" \
+        -o "$HOST_BIN_DIR/.trampoline"
+
+    for tool in "${HOST_TOOLS[@]}"; do
+        ln -s ".trampoline" "$HOST_BIN_DIR/$tool"
+    done
+    ln -s "/host/bin/bash" "$ROOTFS_DIR/bin/sh"
+else
+    for tool in "${HOST_TOOLS[@]}"; do
+        printf 'exec "%s" --library-path /host/lib "/host/libexec/%s" "$@"\n' \
+            "$PRIMARY_INTERP" "$tool" > "$HOST_BIN_DIR/$tool"
+        chmod +x "$HOST_BIN_DIR/$tool"
+    done
+    ln -s "/host/bin/bash" "$ROOTFS_DIR/bin/sh"
+fi
+
+cat << 'EOF' > "$WORKSPACE_DIR/bashrc"
+export PS1='\[\033[1;32m\](graft-sandbox)\[\033[0m\] \u@\h:\w '
+EOF
+
+BWRAP_ARGS=(
+    --unshare-user
+    --uid 0
+    --gid 0
+    --unshare-pid
+    --unshare-uts
+    --unshare-ipc
+    --hostname graft-sandbox
+    --die-with-parent
+    --bind "$ROOTFS_DIR" /
+    --proc /proc
+    --dev /dev
+    --tmpfs /tmp
+    --tmpfs /run
+    --ro-bind "$HOST_BIN_DIR" /host/bin
+    --ro-bind "$WORKSPACE_DIR/bashrc" /host/bashrc
+    --ro-bind "$PKGMGR_REAL" "/usr/local/bin/$PKGMGR_NAME"
+    "${BWRAP_HOST_ARGS[@]}"
+    --setenv HOME /root
+    --setenv TERM "${TERM:-xterm-256color}"
+    --setenv PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/host/bin"
+    --chdir /root
+)
+
+if [ "$ALLOW_NET" -eq 0 ]; then
+    BWRAP_ARGS+=(--unshare-net)
+fi
+
+if [ -n "${REPO_REAL:-}" ]; then
+    BWRAP_ARGS+=(--ro-bind "$REPO_REAL" /repo)
+fi
+
+EXIT_CODE=0
+if [ -z "$CUSTOM_CMD" ]; then
+    echo "============================================================"
+    echo "  Entering Graft Sandbox"
+    echo "  Binary : /usr/local/bin/$PKGMGR_NAME"
+    [ -n "${REPO_REAL:-}" ] && echo "  Repo   : /repo -> $REPO_REAL (read-only)"
+    echo "  Rootfs : $ROOTFS_DIR"
+    echo "  Net    : $([ "$ALLOW_NET" -eq 1 ] && echo "enabled" || echo "disabled (use --net to enable)")"
+    echo "============================================================"
+    bwrap "${BWRAP_ARGS[@]}" "$PRIMARY_INTERP" --library-path /host/lib /host/libexec/bash --rcfile /host/bashrc -i || EXIT_CODE=$?
+else
+    bwrap "${BWRAP_ARGS[@]}" "$PRIMARY_INTERP" --library-path /host/lib /host/libexec/bash -c "$CUSTOM_CMD" || EXIT_CODE=$?
+fi
+
+if [ "$KEEP_WORKSPACE" -eq 1 ]; then
+    echo "Sandbox preserved at: $WORKSPACE_DIR/rootfs"
+fi
+
+exit "$EXIT_CODE"
