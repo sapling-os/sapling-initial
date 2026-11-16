@@ -8,7 +8,7 @@ pub struct Config {
     pub force: bool,
     pub no_deps: bool,
     pub command: Command,
-    pub root: PathBuf,
+    pub root: Option<PathBuf>,
     pub scion_directory: Option<PathBuf>
 }
 
@@ -39,7 +39,7 @@ pub fn parse() -> Result<Config, String> {
         Some(name) => name
     };
 
-    let mut root = PathBuf::from("/");
+    let mut root = None;
     let mut force = false;
     let mut no_deps = false;
     let mut query_flag: Option<&'static str> = None;
@@ -88,14 +88,14 @@ pub fn parse() -> Result<Config, String> {
                 let val = args
                     .next()
                     .ok_or_else(|| format!("Flag '{}' requires a directory path", arg))?;
-                root = PathBuf::from(val);
+                root = Some(PathBuf::from(val));
             }
             _ if arg.starts_with("--root=") => {
                 let val = &arg["--root=".len()..];
                 if val.is_empty() {
                     return Err("Flag '--root=' requires a non-empty path".into());
                 }
-                root = PathBuf::from(val);
+                root = Some(PathBuf::from(val));
             }
             // Query-specific sub-flags
             "-l" | "--files" => query_flag = Some("files"),
@@ -205,7 +205,7 @@ QUERY OPTIONS:
 GLOBAL OPTIONS:
     -r,  --root <DIR>       Operate on an alternate root (default: /)
     -f,  --force            Overwrite conflicting files or ignore reverse deps
-    -sd, --scion-directory  Look for scion files in set directory. Defaults to location in ~/.config/graft/config.toml
+    -sd, --scion-directory  Look for scion files in set directory. Defaults to location in /graft/config.toml
          --no-deps          Skip dependency resolution
     -h,  --help             Print help information
     -he, --help-examples    Print help information with examples.

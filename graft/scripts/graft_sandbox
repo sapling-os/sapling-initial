@@ -132,6 +132,7 @@ mkdir -p "$ROOTFS_DIR"/{bin,sbin,lib,lib64,etc,opt,root,home,tmp,run,var,host}
 mkdir -p "$ROOTFS_DIR"/usr/{bin,sbin,lib,include,share,local}
 mkdir -p "$ROOTFS_DIR"/usr/local/{bin,sbin,lib,share}
 mkdir -p "$ROOTFS_DIR"/var/{lib,log,cache,tmp}
+mkdir -p "$ROOTFS_DIR"/var/cache/{graft,graft/scions}
 mkdir -p "$HOST_BIN_DIR"
 
 cat << 'EOF' > "$ROOTFS_DIR/etc/passwd"
@@ -170,6 +171,17 @@ cat << 'EOF' > "$ROOTFS_DIR/etc/ld.so.conf"
 /usr/lib
 /usr/lib64
 /usr/local/lib
+EOF
+
+cat << 'EOF' > "$ROOTFS_DIR/etc/graft.toml"
+# /etc/graft.toml - System configuration for graft
+
+scion_directory = "/var/cache/graft/scions"
+# root = "/"
+
+[defaults]
+no_deps = false
+force = false
 EOF
 
 # Seed the active terminal's terminfo entry as a regular writable file so

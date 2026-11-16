@@ -1,0 +1,179 @@
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use crate::args::{self, Command};
+
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/graft.toml";
+pub const DEFAULT_ROOT: &str = "/";
+pub const DEFAULT_SCION_DIR: &str = "/var/cache/graft/scions";
+
+#[derive(Debug)]
+pub struct RuntimeConfig {
+    pub force: bool,
+    pub no_deps: bool,
+    pub command: Command,
+    pub root: PathBuf,
+    pub scion_directory: PathBuf,
+}
+
+#[derive(Debug, Default)]
+struct FileConfig {
+    root: Option<PathBuf>,
+    scion_directory: Option<PathBuf>,
+    force: Option<bool>,
+    no_deps: Option<bool>,
+}
+
+pub fn load(cli: args::Config) -> Result<RuntimeConfig, String> {
+    load_from(Path::new(DEFAULT_CONFIG_PATH), cli)
+}
+
+pub fn load_from(path: &Path, cli: args::Config) -> Result<RuntimeConfig, String> {
+    let file_cfg = match fs::read_to_string(path) {
+        Ok(contents) => parse_toml(&contents, path)?,
+        Err(e) if e.kind() == ErrorKind::NotFound => FileConfig::default(),
+        Err(e) => return Err(format!("Failed to read '{}': {}", path.display(), e)),
+    };
+
+    Ok(RuntimeConfig {
+        force: cli.force || file_cfg.force.unwrap_or(false),
+        no_deps: cli.no_deps || file_cfg.no_deps.unwrap_or(false),
+        command: cli.command,
+        root: cli
+            .root
+            .or(file_cfg.root)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_ROOT)),
+        scion_directory: cli
+            .scion_directory
+            .or(file_cfg.scion_directory)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_SCION_DIR)),
+    })
+}
+
+fn parse_toml(input: &str, path: &Path) -> Result<FileConfig, String> {
+    let mut cfg = FileConfig::default();
+    let mut section: Option<String> = None;
+
+    for (idx, raw_line) in input.lines().enumerate() {
+        let line_num = idx + 1;
+        let line = strip_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        if line.starts_with('[') && line.ends_with(']') {
+            let name = line[1..line.len() - 1].trim();
+            if name.is_empty() {
+                return Err(format!("{}:{}: empty section header", path.display(), line_num));
+            }
+            section = Some(name.to_string());
+            continue;
+        }
+
+        let (key, raw_val) = line.split_once('=').ok_or_else(|| {
+            format!("{}:{}: expected 'key = value', found '{}'", path.display(), line_num, line)
+        })?;
+
+        let key = key.trim();
+        let val = raw_val.trim();
+
+        match (section.as_deref(), key) {
+            (None | Some("paths"), "scion_directory") => {
+                let s = parse_string(val)
+                    .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
+                cfg.scion_directory = Some(PathBuf::from(s));
+            }
+            (None | Some("paths"), "root") => {
+                let s = parse_string(val)
+                    .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
+                cfg.root = Some(PathBuf::from(s));
+            }
+            (None | Some("defaults"), "no_deps") => {
+                let b = parse_bool(val)
+                    .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
+                cfg.no_deps = Some(b);
+            }
+            (None | Some("defaults"), "force") => {
+                let b = parse_bool(val)
+                    .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
+                cfg.force = Some(b);
+            }
+            (Some(sec), k) => {
+                return Err(format!(
+                    "{}:{}: unknown key '{}' in section '[{}]'",
+                    path.display(),
+                    line_num,
+                    k,
+                    sec
+                ));
+            }
+            (None, k) => {
+                return Err(format!("{}:{}: unknown key '{}'", path.display(), line_num, k));
+            }
+        }
+    }
+
+    Ok(cfg)
+}
+
+fn strip_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escape = false;
+
+    for (idx, ch) in line.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if ch == '\\' && in_double {
+            escape = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+        } else if ch == '\'' && !in_double {
+            in_single = !in_single;
+        } else if ch == '#' && !in_double && !in_single {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+fn parse_string(raw: &str) -> Result<String, String> {
+    if raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2 {
+        let inner = &raw[1..raw.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => return Err(format!("invalid escape sequence '\\{}'", other)),
+                    None => return Err("trailing backslash in string".into()),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        Ok(out)
+    } else if raw.starts_with('\'') && raw.ends_with('\'') && raw.len() >= 2 {
+        Ok(raw[1..raw.len() - 1].to_string())
+    } else {
+        Err(format!("expected quoted string, found '{}'", raw))
+    }
+}
+
+fn parse_bool(raw: &str) -> Result<bool, String> {
+    match raw {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("expected 'true' or 'false', found '{}'", raw)),
+    }
+}
