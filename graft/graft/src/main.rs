@@ -7,6 +7,7 @@ mod scion;
 
 mod db;
 mod query;
+mod inspect;
 
 mod deps;
 mod pkg_fetch;
@@ -46,6 +47,7 @@ fn main() {
         Command::Build{ .. } => build::handle_build_and_install_all_targets(&config, false, false),
         Command::Install{ .. } => build::handle_build_and_install_all_targets(&config, true, true),
         Command::Remove{ .. } => remove::handle_remove(&config),
+        Command::Inspect{ .. } => inspect::handle_inspect(&config),
         _ => {Err("Command not handled yet.".to_string())}
     };
 

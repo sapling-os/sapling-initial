@@ -24,6 +24,8 @@ pub enum Command {
     Remove { targets: Vec<String> },
     /// Inspect local package database
     Query(QueryKind),
+    /// Inspect contents of the scion file asociated with a package name.
+    Inspect{ targets: Vec<String> },
 }
 
 #[derive(Debug)]
@@ -132,6 +134,10 @@ pub fn parse() -> Result<Config, String> {
         "remove" | "r" => {
             require_targets(&targets, "remove")?;
             Command::Remove { targets }
+        }
+        "inspect" | "in" => {
+            require_targets(&targets, "inspect")?;
+            Command::Inspect { targets }
         }
         "query" | "q" => parse_query(query_flag, targets)?,
         "sync" | "s" => {

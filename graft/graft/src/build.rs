@@ -10,16 +10,13 @@ use std::path::{Path, PathBuf};
 use std::ffi::OsStr;
 use std::process::Command as ProcessCommand;
 
-const FILE_EXTENSION: &str = "scion";
+const FILE_EXTENSION: &str = "graft";
 
 pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps: bool, install_pkgs: bool) -> Result<(), String> {
     let targets: &Vec<String> = match &config.command {
-        Command::Sync{syncfile} => None,
-        Command::Query(_) => None,
-        Command::Remove{targets} => None,
-
         Command::Build{targets} => Some(targets),
-        Command::Install{targets} => Some(targets)
+        Command::Install{targets} => Some(targets),
+        _ => None
     }.ok_or_else(|| "`handle_build_all_targets` couldn't process command in RuntimeConfig".to_string())?;
 
     let mut version_provider = crate::pkg_fetch::NetworkVersionProvider::default();
@@ -41,36 +38,7 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
             if !install_deps {return Err(format!("Package {} requires dependencies that aren't installed, and --no-deps is not enabled.", target))}
         }
         
-        for (i, build_stage) in deps_to_build.iter().enumerate() {
-            if config.verbose { println!("Building Dependencies Stage {}", (i+1)) }
-            
-            for (j, dep) in build_stage.iter().enumerate() {
-                if config.verbose { println!("\t{}: Building Dependency {}", (j+1), dep.name) }
-                let dep_scion_file = get_scion_file_from_name(config, &dep.name)?;
-                let (dep_prereqs, dep_post_comp_rebuilds) = crate::deps::resolve(config, &dep_scion_file, &db, &mut version_provider)?;
-                if dep_prereqs.len() != 0 { return Err(format!("Dependency {} has prerequisites that weren't built:\n{:?}", dep.name, dep_prereqs))}
-                
-                let (src_dir, output_dir) = construct_temp_env(config, &dep.name)?; 
-                
-                let package_version = match dep.version {
-                    PackageVersion::Exact(ref semantic_version) => {fetch_sources(&dep_scion_file, semantic_version, config.root.as_path(), src_dir.as_path(), &FetchOptions::default())?; semantic_version.clone()},
-                    _ => { return Err(format!("Couldn't fetch source for {:?}, version found to be non-exact.", dep)) }
-                };
-
-                // TODO: checksum verification between scion file and sources computed checksum
-               
-
-                let installed = installed_package_from_scion(
-                    &dep_scion_file,
-                    package_version,
-                    InstallReason::Dependency,
-                );
-
-                build_scion_pkg(dep_scion_file, &mut db, src_dir, output_dir.clone(), config)?;
-                println!("  Installing Dependency {}.", dep.name);
-                crate::install::install_package(&config.root, &output_dir, &installed, &mut db).map_err(|_| "Failed to install dependency contents located at path {output_dir}")?
-            } 
-        }
+        build_and_install_dependencies(config, &mut db, &mut version_provider, &deps_to_build, "Building", "Failed to install dependency contents located at path {output_dir}")?;
 
         println!("\nBuilding Package {}",target);
         let (src_dir, output_dir) = construct_temp_env(config, &target)?; 
@@ -88,38 +56,7 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
             println!("\nInstalling Package {}",target);
             crate::install::install_package(&config.root, &output_dir, &installed_target, &mut db).map_err(|_| "Failed to install dependency contents located at path {output_dir}")?;
 
-            // TODO: Refactory out this logic because it's literally copy and pasted with one name
-            // change 
-            for (i, rebuild_stage) in post_build_rebuilds.iter().enumerate() {
-                if config.verbose { println!("Building Dependencies Stage {}", (i+1)) }
-                
-                for (j, dep) in rebuild_stage.iter().enumerate() {
-                    if config.verbose { println!("\t{}: Rebuilding Dependency {}", (j+1), dep.name) }
-                    let dep_scion_file = get_scion_file_from_name(config, &dep.name)?;
-                    let (dep_prereqs, dep_post_comp_rebuilds) = crate::deps::resolve(config, &dep_scion_file, &db, &mut version_provider)?;
-                    if dep_prereqs.len() != 0 { return Err(format!("Dependency {} has prerequisites that weren't built:\n{:?}", dep.name, dep_prereqs))}
-                    
-                    let (src_dir, output_dir) = construct_temp_env(config, &dep.name)?; 
-                    
-                    let package_version = match dep.version {
-                        PackageVersion::Exact(ref semantic_version) => {fetch_sources(&dep_scion_file, semantic_version, config.root.as_path(), src_dir.as_path(), &FetchOptions::default())?; semantic_version.clone()},
-                        _ => { return Err(format!("Couldn't fetch source for {:?}, version found to be non-exact.", dep)) }
-                    };
-
-                    // TODO: checksum verification between scion file and sources computed checksum
-                   
-
-                    let installed = installed_package_from_scion(
-                        &dep_scion_file,
-                        package_version,
-                        InstallReason::Dependency,
-                    );
-
-                    build_scion_pkg(dep_scion_file, &mut db, src_dir, output_dir.clone(), config)?;
-                    println!("  Installing Dependency {}.", dep.name);
-                    crate::install::install_package(&config.root, &output_dir, &installed, &mut db).map_err(|_| "Failed to reinstall dependency contents located at path {output_dir}")?
-                } 
-            }
+            build_and_install_dependencies(config, &mut db, &mut version_provider, &post_build_rebuilds, "Rebuilding", "Failed to reinstall dependency contents located at path {output_dir}")?;
         } else if post_build_rebuilds.len() > 0 {
             println!("WARNING: Couldn't rebuild depenencies - package {target} wasn't installed");
         }
@@ -128,18 +65,62 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
     Ok(())
 }
 
-pub fn get_scion_file_from_name(config: &RuntimeConfig, pkg: &String) -> Result<ScionFile, String> {
+
+fn build_and_install_dependencies(
+    config: &RuntimeConfig,
+    db: &mut Database,
+    version_provider: &mut dyn VersionProvider,
+    build_layers: &crate::deps::BuildLayers,
+    action: &str,
+    install_failure: &str,
+) -> Result<(), String> {
+    for (i, build_stage) in build_layers.iter().enumerate() {
+        if config.verbose { println!("Building Dependencies Stage {}", (i+1)) }
+        
+        for (j, dep) in build_stage.iter().enumerate() {
+            if config.verbose { println!("\t{}: {} Dependency {}", (j+1), action, dep.name) }
+            let dep_scion_file = get_scion_file_from_name(config, &dep.name)?;
+            let (dep_prereqs, dep_post_comp_rebuilds) = crate::deps::resolve(config, &dep_scion_file, db, version_provider)?;
+            if dep_prereqs.len() != 0 { return Err(format!("Dependency {} has prerequisites that weren't built:\n{:?}", dep.name, dep_prereqs))}
+            
+            let (src_dir, output_dir) = construct_temp_env(config, &dep.name)?; 
+            
+            let package_version = match dep.version {
+                PackageVersion::Exact(ref semantic_version) => {fetch_sources(&dep_scion_file, semantic_version, config.root.as_path(), src_dir.as_path(), &FetchOptions::default())?; semantic_version.clone()},
+                _ => { return Err(format!("Couldn't fetch source for {:?}, version found to be non-exact.", dep)) }
+            };
+
+            let installed = installed_package_from_scion(
+                &dep_scion_file,
+                package_version,
+                InstallReason::Dependency,
+            );
+
+            build_scion_pkg(dep_scion_file, db, src_dir, output_dir.clone(), config)?;
+            println!("  Installing Dependency {}.", dep.name);
+            crate::install::install_package(&config.root, &output_dir, &installed, db).map_err(|_| install_failure)?
+        } 
+    }
+    Ok(())
+}
+
+pub fn get_scion_file_path_from_name(config: &RuntimeConfig, pkg: &String) -> Result<PathBuf, String> {
     
     let scions_path = config.root.join(config.scion_directory.clone());
     let target = format!("{}.{}", pkg, FILE_EXTENSION);
-    let build_file_path: PathBuf = resolve_scion_path(scions_path.as_path(), pkg).map_err(|_| format!("Couldn't find scion file for pkg '{}'", pkg))?;
+    resolve_scion_path(scions_path.as_path(), pkg).map_err(|_| format!("Couldn't find scion file for pkg '{}'", pkg))
+}
+
+pub fn get_scion_file_from_name(config: &RuntimeConfig, pkg: &String) -> Result<ScionFile, String> {
+    
+    let build_file_path: PathBuf = get_scion_file_path_from_name(config, pkg)?;
     let scion_file_text = std::fs::read_to_string(build_file_path).map_err(|_| format!("Couldn't read scion file for pkg '{}'", pkg))?;
 
     Ok(crate::scion::parse_scion(&scion_file_text).map_err(|e| format!("Failed to parse scion file for pkg '{}' with error:\n{}", pkg, e))?)
 }
 
 pub fn resolve_scion_path(scions_path: &Path, pkg: &String) -> io::Result<PathBuf> {
-    let target_name = format!("{}.scion", pkg);
+    let target_name = format!("{}.{}", pkg, FILE_EXTENSION);
     let mut matches = Vec::new();
 
     collect_matching_files(scions_path, OsStr::new(&target_name), &mut matches)?;

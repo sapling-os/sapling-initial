@@ -19,7 +19,7 @@ pub trait VersionProvider {
 
 pub enum VersionProviderError {
     Network { package: String, source: String, message: String },
-    NoUsableSource { Package: String },
+    NoUsableSource { package: String },
     Parse { package: String, message: String }
 }
 

@@ -132,7 +132,7 @@ mkdir -p "$ROOTFS_DIR"/{bin,sbin,lib,lib64,etc,opt,root,home,tmp,run,var,host}
 mkdir -p "$ROOTFS_DIR"/usr/{bin,sbin,lib,include,share,local}
 mkdir -p "$ROOTFS_DIR"/usr/local/{bin,sbin,lib,share}
 mkdir -p "$ROOTFS_DIR"/var/{lib,log,cache,tmp}
-mkdir -p "$ROOTFS_DIR"/var/cache/{graft,graft/scions}
+mkdir -p "$ROOTFS_DIR"/var/cache/graft
 mkdir -p "$HOST_BIN_DIR"
 
 
@@ -177,7 +177,7 @@ EOF
 cat << 'EOF' > "$ROOTFS_DIR/etc/graft.toml"
 # /etc/graft.toml - System configuration for graft
 
-scion_directory = "/var/cache/graft/scions/"
+scion_directory = "/var/cache/graft/"
 # root = "/"
 
 [defaults]
@@ -185,7 +185,7 @@ no_deps = false
 force = false
 EOF
 
-cat << 'EOF' > "$ROOTFS_DIR/var/cache/graft/scions/net_demo.scion"
+cat << 'EOF' > "$ROOTFS_DIR/var/cache/graft/net_demo.graft"
 @metadata
 name: net_demo
 version: 1.0.0
@@ -193,7 +193,7 @@ version: 1.0.0
 @deps
 fzf_download = 0.54.0
 EOF
-cat <<'EOF' > "$ROOTFS_DIR/var/cache/graft/scions/fzf_download.scion"
+cat <<'EOF' > "$ROOTFS_DIR/var/cache/graft/fzf_download.graft"
 @metadata
 name: fzf_download
 version: 0.54.0
