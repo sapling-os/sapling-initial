@@ -4,7 +4,6 @@ mod args;
 mod config;
 
 mod scion;
-mod grove;
 
 mod db;
 mod query;
@@ -14,10 +13,10 @@ mod pkg_fetch;
 
 mod build;
 mod install;
+mod remove;
 
 unsafe extern "C" { fn geteuid() -> u32; }
 fn is_root() -> bool { unsafe { geteuid() == 0 } }
-
 
 
 fn main() {
@@ -44,8 +43,9 @@ fn main() {
 
     let result = match config.command {
         Command::Query(_) => query::handle_query(&config),
-        Command::Build{targets: _} => build::handle_build_all_targets(&config, false).map(|_| ()),
-        Command::Install{targets: _} => install::handle_install_all_targets(&config),
+        Command::Build{ .. } => build::handle_build_and_install_all_targets(&config, false, false),
+        Command::Install{ .. } => build::handle_build_and_install_all_targets(&config, true, true),
+        Command::Remove{ .. } => remove::handle_remove(&config),
         _ => {Err("Command not handled yet.".to_string())}
     };
 

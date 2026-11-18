@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallReason {
@@ -250,6 +251,164 @@ impl Database {
         fs::remove_dir_all(pkg_dir)?;
         Ok(())
     }
+
+
+    pub fn tracked_dirs(&self) -> Result<HashSet<PathBuf>, DbError> {
+        let mut dirs = HashSet::new();
+
+        if !self.installed_dir.exists() {
+            return Ok(dirs);
+        }
+
+        for entry in fs::read_dir(&self.installed_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+
+            let files_path = entry.path().join("files");
+            if !files_path.is_file() {
+                continue;
+            }
+
+            let pkg_name = entry.file_name().to_string_lossy().into_owned();
+            let reader = BufReader::new(File::open(&files_path)?);
+
+            for (idx, line) in reader.lines().enumerate() {
+                let line = line?;
+                if line.is_empty() {
+                    continue;
+                }
+
+                let record = parse_file_line(&pkg_name, idx + 1, &line)?;
+                if record.kind == FileKind::Directory {
+                    dirs.insert(record.path);
+                }
+            }
+        }
+
+        Ok(dirs)
+    }
+
+    pub fn is_referenced_by_others(
+        &self,
+        query_path: &Path,
+        exclude_pkg: &str,
+    ) -> Result<bool, DbError> {
+        if !self.installed_dir.exists() {
+            return Ok(false);
+        }
+
+        for entry in fs::read_dir(&self.installed_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+
+            let pkg_name = entry.file_name().to_string_lossy().into_owned();
+            if pkg_name == exclude_pkg {
+                continue;
+            }
+
+            let files_path = entry.path().join("files");
+            if !files_path.is_file() {
+                continue;
+            }
+
+            let reader = BufReader::new(File::open(&files_path)?);
+
+            for (idx, line) in reader.lines().enumerate() {
+                let line = line?;
+                if line.is_empty() {
+                    continue;
+                }
+
+                let record = parse_file_line(&pkg_name, idx + 1, &line)?;
+
+                if record.path == query_path || record.path.starts_with(query_path) {
+                    return Ok(true);
+                }
+            }
+        }
+
+        Ok(false)
+    }
+
+    pub fn uninstall(&self, name: &str) -> Result<(), DbError> {
+        let files = self.files(name)?;
+
+        for file in files.iter().filter(|f| f.kind != FileKind::Directory) {
+            if self.is_referenced_by_others(&file.path, name)? {
+                continue;
+            }
+
+            let path = self.root.join(&file.path);
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(DbError::Io(e)),
+            }
+        }
+
+        let mut dirs: Vec<&TrackedFile> = files
+            .iter()
+            .filter(|f| f.kind == FileKind::Directory)
+            .collect();
+
+        dirs.sort_by_key(|f| std::cmp::Reverse(f.path.components().count()));
+
+        for dir in dirs {
+            if self.is_referenced_by_others(&dir.path, name)? {
+                continue;
+            }
+
+            let path = self.root.join(&dir.path);
+            match fs::remove_dir(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(e) => return Err(DbError::Io(e)),
+            }
+        }
+
+        self.remove(name)
+    }
+
+    pub fn orphaned_dependencies(&self) -> Result<Vec<String>, DbError> {
+        let packages = self.list_all()?;
+
+        let mut reachable: HashSet<String> = HashSet::new();
+        let mut stack: Vec<String> = packages
+            .iter()
+            .filter(|pkg| pkg.reason == InstallReason::Explicit)
+            .map(|pkg| pkg.name.clone())
+            .collect();
+
+        while let Some(name) = stack.pop() {
+            if !reachable.insert(name.clone()) {
+                continue;
+            }
+
+            if let Ok(pkg) = self.get(&name) {
+                for dep in &pkg.deps {
+                    if !reachable.contains(&dep.name) {
+                        stack.push(dep.name.clone());
+                    }
+                }
+            }
+        }
+
+        let mut orphans: Vec<String> = packages
+            .into_iter()
+            .filter(|pkg| pkg.reason == InstallReason::Dependency)
+            .filter(|pkg| !reachable.contains(&pkg.name))
+            .map(|pkg| pkg.name)
+            .collect();
+
+        orphans.sort();
+        Ok(orphans)
+    }
+
 }
 
 pub fn now_unix() -> u64 {
