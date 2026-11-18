@@ -19,6 +19,12 @@ fn main() {
         eprintln!("Error: graft not running with root privileges.");
         std::process::exit(1);
     }
-    let config = config::load(cli_config);
-    dbg!(config);
+    let config = match config::load(cli_config) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Error parsing config file: {}", e);
+            std::process::exit(1);
+        }
+    };
+
 }
