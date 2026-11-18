@@ -135,6 +135,7 @@ mkdir -p "$ROOTFS_DIR"/var/{lib,log,cache,tmp}
 mkdir -p "$ROOTFS_DIR"/var/cache/{graft,graft/scions}
 mkdir -p "$HOST_BIN_DIR"
 
+
 cat << 'EOF' > "$ROOTFS_DIR/etc/passwd"
 root:x:0:0:root:/root:/bin/sh
 nobody:x:65534:65534:Unprivileged User:/nonexistent:/bin/false
@@ -176,12 +177,36 @@ EOF
 cat << 'EOF' > "$ROOTFS_DIR/etc/graft.toml"
 # /etc/graft.toml - System configuration for graft
 
-scion_directory = "/var/cache/graft/scions"
+scion_directory = "/var/cache/graft/scions/"
 # root = "/"
 
 [defaults]
 no_deps = false
 force = false
+EOF
+
+cat << 'EOF' > "$ROOTFS_DIR/var/cache/graft/scions/net_demo.scion"
+@metadata
+name: net_demo
+version: 1.0.0
+
+@deps
+fzf_download = 0.54.0
+EOF
+cat <<'EOF' > "$ROOTFS_DIR/var/cache/graft/scions/fzf_download.scion"
+@metadata
+name: fzf_download
+version: 0.54.0
+
+@source
+source_url: https://github.com/junegunn/fzf/releases/download/v{1}.{2}.{3}/fzf-{1}.{2}.{3}-linux_amd64.tar.gz
+hash: sha256:4484583c3a9df5557563bc3885b278ea5144a7f36805e368f77a325c15335642
+
+@build
+tar --no-same-owner -xzf fzf-0.54.0-linux_amd64.tar.gz
+
+@install
+install -Dm755 fzf $GRAFT_DEST/usr/local/bin/fzf
 EOF
 
 # Seed the active terminal's terminfo entry as a regular writable file so
@@ -212,6 +237,7 @@ HOST_TOOLS=(
     tar gzip xz zstd sha256sum
     head tail wc id env readelf
     objdump tput clear ping
+    nvim which curl git install
 )
 
 bind_host_lib() {
@@ -298,6 +324,26 @@ fi
 cat << 'EOF' > "$WORKSPACE_DIR/bashrc"
 export PS1='\[\033[1;32m\](graft-sandbox)\[\033[0m\] \u@\h:\w '
 EOF
+
+
+if [ -e /etc/resolv.conf ]; then
+    cp -L /etc/resolv.conf "$ROOTFS_DIR/etc/resolv.conf"
+fi
+
+for nss_lib in libnss_dns.so.2 libnss_files.so.2; do
+    for lib_dir in /usr/lib /lib /usr/lib64 /lib64; do
+        if [ -e "$lib_dir/$nss_lib" ]; then
+            bind_host_lib "$(realpath -m "$lib_dir/$nss_lib")" "$nss_lib"
+            break
+        fi
+    done
+done
+
+if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+    mkdir -p "$ROOTFS_DIR/etc/ssl/certs"
+    cp -L /etc/ssl/certs/ca-certificates.crt \
+        "$ROOTFS_DIR/etc/ssl/certs/ca-certificates.crt"
+fi
 
 BWRAP_ARGS=(
     --unshare-user

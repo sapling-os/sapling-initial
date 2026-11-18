@@ -12,12 +12,12 @@ SB_ARGS     ?=
 PREFIX      ?= /usr/local/
 BIN_DIR     ?= $(PREFIX)/bin
 
-ifeq ($(filter debug dev,$(profile)),)
+ifeq ($(filter debug dev,$(PROFILE)),)
     CARGO_PROFILE_FLAG := --release
     PROFILE_DIR        := release
 else
     CARGO_PROFILE_FLAG := 
-    PROFILE_DIR        := debug 
+    PROFILE_DIR        := debug
 endif
 
 ifdef TARGET
@@ -33,22 +33,22 @@ endif
 .PHONY: build test sandbox install clean help
 
 build:
-	cargo build --manifest-path $(MANIFEST) $(CARGO_PROFILE_FLAG) $(CARGO_TARGET_FLAG)
+	@cargo build --manifest-path $(MANIFEST) $(CARGO_PROFILE_FLAG) $(CARGO_TARGET_FLAG)
 
 test: build
-	cargo test --manifest-path $(MANIFEST) $(CARGO_TARGET_FLAG)
-	chmod +x $(SANDBOX)
-	$(SANDBOX) -c "$(BIN_NAME) --help" $(BIN_PATH)
+	@cargo test --manifest-path $(MANIFEST) $(CARGO_TARGET_FLAG) -- --no-capture
+	@chmod +x $(SANDBOX)
+	@$(SANDBOX) -c "$(BIN_NAME) --help" $(BIN_PATH)
 
 sandbox: build
-	chmod +x $(SANDBOX)
-	$(SANDBOX) $(SB_ARGS) $(BIN_PATH) $(PACKAGES)
+	@chmod +x $(SANDBOX)
+	@$(SANDBOX) $(SB_ARGS) $(BIN_PATH) $(PACKAGES)
 
 install: build
 	install -Dm755 $(BIN_PATH) $(DESTDIR)$(BINDIR)/$(BIN_NAME)
 
 clean:
-	cargo clean --manifest-path $(MANIFEST)
+	@cargo clean --manifest-path $(MANIFEST)
 
 help:
 	@printf "Targets:\n"

@@ -1,6 +1,19 @@
+use crate::args::{Command, QueryKind};
+
 mod args;
 mod config;
+
 mod scion;
+mod grove;
+
+mod db;
+mod query;
+
+mod deps;
+mod pkg_fetch;
+
+mod build;
+mod install;
 
 unsafe extern "C" { fn geteuid() -> u32; }
 fn is_root() -> bool { unsafe { geteuid() == 0 } }
@@ -15,11 +28,13 @@ fn main() {
             std::process::exit(1);
         }
     };
+
     if !is_root() {
         eprintln!("Error: graft not running with root privileges.");
         std::process::exit(1);
     }
-    let config = match config::load(cli_config) {
+    
+    let mut config = match config::load(cli_config) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("Error parsing config file: {}", e);
@@ -27,4 +42,15 @@ fn main() {
         }
     };
 
+    let result = match config.command {
+        Command::Query(_) => query::handle_query(&config),
+        Command::Build{targets: _} => build::handle_build_all_targets(&config, false).map(|_| ()),
+        Command::Install{targets: _} => install::handle_install_all_targets(&config),
+        _ => {Err("Command not handled yet.".to_string())}
+    };
+
+    match result {
+        Ok(()) => {},
+        Err(msg) => println!("Command failed with error: {}", msg)
+    };
 }

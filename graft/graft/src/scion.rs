@@ -1,4 +1,5 @@
 use std::fmt;
+use std::fmt::Display;
 use std::str::FromStr;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -134,6 +135,21 @@ impl PartialOrd for SemanticVersion {
     }
 }
 
+impl fmt::Display for SemanticVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut components = self.components.iter();
+
+        if let Some(first) = components.next() {
+            write!(f, "{first}")?;
+            for component in components {
+                write!(f, ".{component}")?;
+            }
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Dependency {
     pub name: String,
@@ -147,14 +163,14 @@ pub struct ParseError {
 }
 
 impl ParseError {
-    fn at_line(line: usize, message: impl Into<String>) -> Self {
+    pub(crate) fn at_line(line: usize, message: impl Into<String>) -> Self {
         Self {
             line: Some(line),
             message: message.into(),
         }
     }
 
-    fn general(message: impl Into<String>) -> Self {
+    pub(crate) fn general(message: impl Into<String>) -> Self {
         Self {
             line: None,
             message: message.into(),
@@ -172,6 +188,165 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+impl PackageVersion {
+    pub fn merge(self, other: Self) -> Result<Self, ()> {
+        match (self, other) {
+            (PackageVersion::Any, v) | (v, PackageVersion::Any) => Ok(v),
+
+            (PackageVersion::Auto(a), PackageVersion::Auto(b)) => match a.merge(*b)? {
+                PackageVersion::Exact(v) => Ok(PackageVersion::Exact(v)),
+                inner => Ok(PackageVersion::Auto(Box::new(inner))),
+            },
+            (PackageVersion::Auto(a), other) | (other, PackageVersion::Auto(a)) => {
+                match a.merge(other)? {
+                    PackageVersion::Exact(v) => Ok(PackageVersion::Exact(v)),
+                    inner => Ok(PackageVersion::Auto(Box::new(inner))),
+                }
+            }
+
+            (PackageVersion::Exact(v1), PackageVersion::Exact(v2)) => {
+                if v1 == v2 {
+                    Ok(PackageVersion::Exact(v1))
+                } else {
+                    Err(())
+                }
+            }
+
+            (PackageVersion::Exact(v), bounded @ PackageVersion::Bounded { .. })
+            | (bounded @ PackageVersion::Bounded { .. }, PackageVersion::Exact(v)) => {
+                if bounded.contains(&v) {
+                    Ok(PackageVersion::Exact(v))
+                } else {
+                    Err(())
+                }
+            }
+
+            (
+                PackageVersion::Bounded {
+                    lower_bound: l1,
+                    upper_bound: u1,
+                    excluded_versions: mut ex1,
+                },
+                PackageVersion::Bounded {
+                    lower_bound: l2,
+                    upper_bound: u2,
+                    excluded_versions: ex2,
+                },
+            ) => {
+                let lower_bound = intersect_lower(l1, l2);
+                let upper_bound = intersect_upper(u1, u2);
+
+                ex1.extend(ex2);
+                ex1.sort();
+                ex1.dedup();
+
+                if let (Some((lo, lo_inc)), Some((hi, hi_inc))) = (&lower_bound, &upper_bound) {
+                    match lo.cmp(hi) {
+                        Ordering::Greater => return Err(()),
+                        Ordering::Equal => {
+                            if *lo_inc && *hi_inc && !ex1.contains(lo) {
+                                return Ok(PackageVersion::Exact(lo.clone()));
+                            } else {
+                                return Err(());
+                            }
+                        }
+                        Ordering::Less => {}
+                    }
+                }
+
+                ex1.retain(|v| in_bounds(v, &lower_bound, &upper_bound));
+
+                Ok(PackageVersion::Bounded {
+                    lower_bound,
+                    upper_bound,
+                    excluded_versions: ex1,
+                })
+            }
+        }
+    }
+
+    pub fn contains(&self, v: &SemanticVersion) -> bool {
+        match self {
+            PackageVersion::Auto(inner) => inner.contains(v),
+            PackageVersion::Any => true,
+            PackageVersion::Exact(exact) => exact == v,
+            PackageVersion::Bounded {
+                lower_bound,
+                upper_bound,
+                excluded_versions,
+            } => in_bounds(v, lower_bound, upper_bound) && !excluded_versions.contains(v),
+        }
+    }
+}
+
+fn intersect_lower(
+    a: Option<(SemanticVersion, bool)>,
+    b: Option<(SemanticVersion, bool)>,
+) -> Option<(SemanticVersion, bool)> {
+    match (a, b) {
+        (None, other) | (other, None) => other,
+        (Some((v1, inc1)), Some((v2, inc2))) => match v1.cmp(&v2) {
+            Ordering::Greater => Some((v1, inc1)),
+            Ordering::Less => Some((v2, inc2)),
+            Ordering::Equal => Some((v1, inc1 && inc2)),
+        },
+    }
+}
+
+fn intersect_upper(
+    a: Option<(SemanticVersion, bool)>,
+    b: Option<(SemanticVersion, bool)>,
+) -> Option<(SemanticVersion, bool)> {
+    match (a, b) {
+        (None, other) | (other, None) => other,
+        (Some((v1, inc1)), Some((v2, inc2))) => match v1.cmp(&v2) {
+            Ordering::Less => Some((v1, inc1)),
+            Ordering::Greater => Some((v2, inc2)),
+            Ordering::Equal => Some((v1, inc1 && inc2)),
+        },
+    }
+}
+
+fn in_bounds(
+    v: &SemanticVersion,
+    lower: &Option<(SemanticVersion, bool)>,
+    upper: &Option<(SemanticVersion, bool)>,
+) -> bool {
+    let above_lower = match lower {
+        None => true,
+        Some((lo, true)) => v >= lo,
+        Some((lo, false)) => v > lo,
+    };
+    let below_upper = match upper {
+        None => true,
+        Some((hi, true)) => v <= hi,
+        Some((hi, false)) => v < hi,
+    };
+    above_lower && below_upper
+}
+
+pub fn merge_dependencies(deps: Vec<Dependency>) -> Result<Vec<Dependency>, String> {
+    let mut merged: Vec<Dependency> = Vec::with_capacity(deps.len());
+    let mut indices: HashMap<String, usize> = HashMap::with_capacity(deps.len());
+
+    for dep in deps {
+        if let Some(&idx) = indices.get(&dep.name) {
+            let existing = std::mem::replace(&mut merged[idx].version, PackageVersion::Any);
+            match existing.clone().merge(dep.version.clone()) {
+                Ok(combined) => merged[idx].version = combined,
+                Err(()) => {
+                    return Err(format!("Merge error on {}:\n\tExisting constraints: {:?}\n\tNew constraints: {:?}", dep.name, existing, dep.version).to_string());
+                }
+            }
+        } else {
+            indices.insert(dep.name.clone(), merged.len());
+            merged.push(dep);
+        }
+    }
+
+    Ok(merged)
+}
 
 // ---------------------------------------------------------------------------
 // Public Entry Points
@@ -515,7 +690,7 @@ fn add_bootstrap_line(
     Ok(())
 }
 
-fn parse_single_dependency(spec: &str, line_num: usize) -> Result<Dependency, ParseError> {
+pub(crate) fn parse_single_dependency(spec: &str, line_num: usize) -> Result<Dependency, ParseError> {
     let (name, constraint_opt) = split_dep_spec(spec, line_num)?;
     let mut builder = VersionSpecBuilder::default();
     if let Some(constraint) = constraint_opt {
@@ -589,7 +764,10 @@ fn finalize_dependencies(
         })?;
         out.push(Dependency { name, version });
     }
-    Ok(out)
+    match merge_dependencies(out) {
+        Ok(deps) => Ok(deps),
+        Err(s) => Err(ParseError::general(s))
+    }
 }
 
 #[derive(Default)]
@@ -1081,9 +1259,9 @@ website: https://package.dev/this_cool_thing
 license: GPL-2.0-only
 
 @deps
+package2 >= 2.0
 package1 ; no qualifiers means Any
 package2 < 4.0
-package2 >= 2.0
 package2 != 2.3
 
 @makedeps
@@ -1143,16 +1321,16 @@ make DESTDIR="$GRAFT_DEST" install
             scion.deps,
             vec![
                 Dependency {
-                    name: "package1".to_string(),
-                    version: PackageVersion::Any,
-                },
-                Dependency {
                     name: "package2".to_string(),
                     version: PackageVersion::Bounded {
                         lower_bound: Some((SemanticVersion::new(vec![2, 0]), true)),
                         upper_bound: Some((SemanticVersion::new(vec![4, 0]), false)),
                         excluded_versions: vec![SemanticVersion::new(vec![2, 3])],
                     },
+                },
+                Dependency {
+                    name: "package1".to_string(),
+                    version: PackageVersion::Any,
                 },
             ]
         );

@@ -9,11 +9,13 @@ pub struct Config {
     pub no_deps: bool,
     pub command: Command,
     pub root: Option<PathBuf>,
-    pub scion_directory: Option<PathBuf>
+    pub scion_directory: Option<PathBuf>,
+    pub verbose: bool
 }
 
 #[derive(Debug)]
 pub enum Command {
+    Sync { syncfile: PathBuf },
     /// Fetch and build .scion files; don't install
     Build { targets: Vec<String> },
     /// Build (if needed) and install packages
@@ -46,7 +48,7 @@ pub fn parse() -> Result<Config, String> {
     let mut sub_command: Option<String> = None;
     let mut targets: Vec<String> = Vec::new();
     let mut scion_directory: Option<PathBuf> = None; 
-
+    let mut verbose: bool = false;
     let mut end_of_flags = false;
 
     while let Some(arg) = args.next() {
@@ -68,6 +70,9 @@ pub fn parse() -> Result<Config, String> {
             "-V" | "--version" => {
                 println!("graft {}", env!("CARGO_PKG_VERSION"));
                 process::exit(0);
+            }
+            "-v" | "--verbose" => {
+                verbose = true;
             }
             "-f" | "--force" => force = true,
             "--no-deps" => no_deps = true,
@@ -129,6 +134,11 @@ pub fn parse() -> Result<Config, String> {
             Command::Remove { targets }
         }
         "query" | "q" => parse_query(query_flag, targets)?,
+        "sync" | "s" => {
+            if targets.len() != 1 {return Err(format!("Provide the `sync` command with exactly one path."))}
+            let sync_path = PathBuf::from(targets[0].clone());
+            Command::Sync { syncfile: sync_path }
+        }
         _ => return Err(format!("Unknown command: '{}'\nRun 'graft --help' for usage.", sub)),
     };
 
@@ -137,7 +147,8 @@ pub fn parse() -> Result<Config, String> {
         force,
         no_deps,
         command,
-        scion_directory 
+        scion_directory,
+        verbose
     })
 }
 
@@ -193,10 +204,12 @@ USAGE:
     {} [OPTIONS] <COMMAND> [TARGETS...]
 
 COMMANDS:
-    build, b      Build .scion recipes without installing
+    sync,    s    Sync the system packages against a target .grove file. Defaults to location specified in /etc/grove.toml 
+    build,   b    Build .scion recipes without installing
     install, i    Build and install packages
-    remove, r     Remove installed packages
-    query, q      Query installed packages (default: list all)
+    remove,  r    Remove installed packages
+    query,   q    Query installed packages (default: list all)
+
 
 QUERY OPTIONS:
     -l, --files <PKG>     List files owned by <PKG>
@@ -205,7 +218,7 @@ QUERY OPTIONS:
 GLOBAL OPTIONS:
     -r,  --root <DIR>       Operate on an alternate root (default: /)
     -f,  --force            Overwrite conflicting files or ignore reverse deps
-    -sd, --scion-directory  Look for scion files in set directory. Defaults to location in /graft/config.toml
+    -sd, --scion-directory  Look for scion files in set directory. Defaults to location in /etc/graft.toml
          --no-deps          Skip dependency resolution
     -h,  --help             Print help information
     -he, --help-examples    Print help information with examples.
