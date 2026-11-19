@@ -1,3 +1,4 @@
 esp.img
 .vm/
+stage0-uefi/
 target/
