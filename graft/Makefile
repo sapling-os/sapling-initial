@@ -4,6 +4,10 @@ SCRIPTS_DIR := scripts
 SANDBOX     := $(SCRIPTS_DIR)/graft_sandbox
 MANIFEST    := $(RUST_DIR)/Cargo.toml
 
+VERSION     ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' $(MANIFEST) | head -n1)
+PKG_DIR     ?= .
+TARBALL     := $(PKG_DIR)/$(BIN_NAME)-$(VERSION).tar.gz
+
 PROFILE     ?= release
 TARGET      ?=
 PACKAGES    ?=
@@ -30,7 +34,7 @@ else
 endif
 
 .DEFAULT_GOAL := build
-.PHONY: build test sandbox install clean help
+.PHONY: build test sandbox install package clean help
 
 build:
 	@cargo build --manifest-path $(MANIFEST) $(CARGO_PROFILE_FLAG) $(CARGO_TARGET_FLAG)
@@ -46,6 +50,19 @@ sandbox: build
 
 install: build
 	install -Dm755 $(BIN_PATH) $(DESTDIR)$(BINDIR)/$(BIN_NAME)
+
+package: clean 
+	@mkdir -p $(PKG_DIR)
+	@tmp=$$(mktemp -d) && \
+	trap 'rm -rf "$$tmp"' EXIT && \
+	tar --exclude='./$(RUST_DIR)/target' \
+	    --exclude='./$(PKG_DIR)' \
+	    --exclude='./$(BIN_NAME)-*.tar.gz' \
+	    --exclude='./.git' \
+	    --transform='s,^\.,$(BIN_NAME)-$(VERSION),' \
+	    -czf "$$tmp/$(notdir $(TARBALL))" . && \
+	mv "$$tmp/$(notdir $(TARBALL))" $(TARBALL)
+	@printf "Created %s\n" "$(TARBALL)"
 
 clean:
 	@cargo clean --manifest-path $(MANIFEST)

@@ -135,7 +135,6 @@ mkdir -p "$ROOTFS_DIR"/var/{lib,log,cache,tmp}
 mkdir -p "$ROOTFS_DIR"/var/cache/graft
 mkdir -p "$HOST_BIN_DIR"
 
-
 cat << 'EOF' > "$ROOTFS_DIR/etc/passwd"
 root:x:0:0:root:/root:/bin/sh
 nobody:x:65534:65534:Unprivileged User:/nonexistent:/bin/false
@@ -191,19 +190,21 @@ name: net_demo
 version: 1.0.0
 
 @deps
-fzf_download = 0.54.0
+fzf_download
 EOF
 cat <<'EOF' > "$ROOTFS_DIR/var/cache/graft/fzf_download.graft"
 @metadata
 name: fzf_download
-version: 0.54.0
+version: auto >= 0.1.0
 
 @source
+index_url: git+https://github.com/junegunn/fzf.git
+index_match: v{1}.{2}.{3}
 source_url: https://github.com/junegunn/fzf/releases/download/v{1}.{2}.{3}/fzf-{1}.{2}.{3}-linux_amd64.tar.gz
-hash: sha256:4484583c3a9df5557563bc3885b278ea5144a7f36805e368f77a325c15335642
+hash: auto
 
 @build
-tar --no-same-owner -xzf fzf-0.54.0-linux_amd64.tar.gz
+tar -xzf fzf-$V-linux_amd64.tar.gz
 
 @install
 install -Dm755 fzf $GRAFT_DEST/usr/local/bin/fzf
@@ -236,8 +237,9 @@ HOST_TOOLS=(
     readlink realpath find grep
     tar gzip xz zstd sha256sum
     head tail wc id env readelf
-    objdump tput clear ping
+    objdump tput clear ping bwrap
     nvim which curl git install
+    sysctl execvp
 )
 
 bind_host_lib() {
@@ -345,10 +347,16 @@ if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
         "$ROOTFS_DIR/etc/ssl/certs/ca-certificates.crt"
 fi
 
+GIT_EXEC_PATH="$(git --exec-path)"
+
 BWRAP_ARGS=(
     --unshare-user
     --uid 0
     --gid 0
+    --cap-add CAP_SETUID
+    --cap-add CAP_SETGID
+    --cap-add CAP_SYS_ADMIN
+    --cap-add CAP_SETFCAP
     --unshare-pid
     --unshare-uts
     --unshare-ipc
@@ -359,6 +367,7 @@ BWRAP_ARGS=(
     --dev /dev
     --tmpfs /tmp
     --tmpfs /run
+    --ro-bind "$GIT_EXEC_PATH" "$GIT_EXEC_PATH"
     --ro-bind "$HOST_BIN_DIR" /host/bin
     --ro-bind "$WORKSPACE_DIR/bashrc" /host/bashrc
     --ro-bind "$PKGMGR_REAL" "/usr/local/bin/$PKGMGR_NAME"
@@ -366,6 +375,7 @@ BWRAP_ARGS=(
     --setenv HOME /root
     --setenv TERM "${TERM:-xterm-256color}"
     --setenv PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/host/bin"
+    --setenv LD_LIBRARY_PATH /host/lib
     --chdir /root
 )
 

@@ -210,7 +210,7 @@ USAGE:
     {} [OPTIONS] <COMMAND> [TARGETS...]
 
 COMMANDS:
-    sync,    s    Sync the system packages against a target .grove file. Defaults to location specified in /etc/grove.toml 
+    sync,    s    Sync system packages to the latest discoverable versions that meets all criteria.
     build,   b    Build .scion recipes without installing
     install, i    Build and install packages
     remove,  r    Remove installed packages
@@ -223,7 +223,7 @@ QUERY OPTIONS:
 
 GLOBAL OPTIONS:
     -r,  --root <DIR>       Operate on an alternate root (default: /)
-    -f,  --force            Overwrite conflicting files or ignore reverse deps
+    -f,  --force            Overwrite conflicting files, ignore reverse deps, and allow installation without bubblewrap
     -sd, --scion-directory  Look for scion files in set directory. Defaults to location in /etc/graft.toml
          --no-deps          Skip dependency resolution
     -h,  --help             Print help information

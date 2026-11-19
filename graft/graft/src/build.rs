@@ -11,6 +11,7 @@ use std::ffi::OsStr;
 use std::process::Command as ProcessCommand;
 
 const FILE_EXTENSION: &str = "graft";
+const VERSION_PREFIX: &str = "V";
 
 pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps: bool, install_pkgs: bool) -> Result<(), String> {
     let targets: &Vec<String> = match &config.command {
@@ -46,12 +47,14 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
         let semantic_version = resolve_package_version(&target, &target_scion_file, &mut version_provider)?;
         let _sources = fetch_sources(&target_scion_file, &semantic_version, config.root.as_path(), src_dir.as_path(), &FetchOptions::default())?;
 
+        let v_env = version_env(&semantic_version, VERSION_PREFIX);
+
         let installed_target = installed_package_from_scion(
             &target_scion_file,
             semantic_version,
             InstallReason::Explicit,
         );
-        build_scion_pkg(target_scion_file, &mut db, src_dir, output_dir.clone(), config)?;
+        build_scion_pkg(target_scion_file, &mut db, src_dir, output_dir.clone(), config, &v_env)?;
         if install_pkgs {
             println!("\nInstalling Package {}",target);
             crate::install::install_package(&config.root, &output_dir, &installed_target, &mut db).map_err(|_| "Failed to install dependency contents located at path {output_dir}")?;
@@ -90,13 +93,15 @@ fn build_and_install_dependencies(
                 _ => { return Err(format!("Couldn't fetch source for {:?}, version found to be non-exact.", dep)) }
             };
 
+            let v_env = version_env(&package_version, VERSION_PREFIX);
+
             let installed = installed_package_from_scion(
                 &dep_scion_file,
-                package_version,
+                package_version.clone(),
                 InstallReason::Dependency,
             );
-
-            build_scion_pkg(dep_scion_file, db, src_dir, output_dir.clone(), config)?;
+            
+            build_scion_pkg(dep_scion_file, db, src_dir, output_dir.clone(), config, &v_env)?;
             println!("  Installing Dependency {}.", dep.name);
             crate::install::install_package(&config.root, &output_dir, &installed, db).map_err(|_| install_failure)?
         } 
@@ -218,6 +223,7 @@ pub fn build_scion_pkg(
     src_dir: PathBuf,
     output_dir: PathBuf,
     config: &RuntimeConfig,
+    version_vars: &[(String, String)]
 ) -> Result<(), String> {
     if pkgfile.prep_cmds.is_empty()
         && pkgfile.build_cmds.is_empty()
@@ -237,15 +243,15 @@ pub fn build_scion_pkg(
 
     let script = command_script(&pkgfile, config.verbose);
     let pkg_name = &pkgfile.metadata.name;
-
+    
     if bubblewrap_available() {
-        run_with_bubblewrap(pkg_name, &package_dir, &script)?;
+        run_with_bubblewrap(pkg_name, &package_dir, &script, version_vars)?;
     } else if config.force {
         eprintln!(
             "WARNING: bubblewrap ('bwrap') was not found; running build commands for '{}' without a sandbox because --force is set. Absolute paths such as /dest target the host filesystem.",
             pkg_name
         );
-        run_without_bubblewrap(pkg_name, &src_dir, &output_dir, &script)?;
+        run_without_bubblewrap(pkg_name, &src_dir, &output_dir, &script, version_vars)?;
     } else {
         return Err(format!(
             "bubblewrap ('bwrap') was not found; refusing to run unsandboxed build commands for '{}'. Re-run with --force to override.",
@@ -285,6 +291,7 @@ fn run_with_bubblewrap(
     pkg_name: &str,
     package_dir: &Path,
     script: &str,
+    version_vars: &[(String, String)]
 ) -> Result<(), String> {
     let mut command = ProcessCommand::new("bwrap");
 
@@ -324,10 +331,19 @@ fn run_with_bubblewrap(
         .arg("/tmp")
         .arg("--setenv")
         .arg("TMPDIR")
-        .arg("/tmp")
+        .arg("/tmp");
+
+    for (key, value) in version_vars {
+        command.arg("--setenv").arg(key).arg(value);
+    }
+
+    command
         .arg("--setenv")
         .arg("PATH")
         .arg("/host/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .arg("--setenv")
+        .arg("TAR_OPTIONS")
+        .arg("--no-same-owner")
         .arg("--chdir")
         .arg("/src")
         .arg("/bin/sh")
@@ -353,6 +369,7 @@ fn run_without_bubblewrap(
     src_dir: &Path,
     output_dir: &Path,
     script: &str,
+    version_vars: &[(String, String)]
 ) -> Result<(), String> {
     let status = ProcessCommand::new("/bin/sh")
         .arg("-c")
@@ -360,6 +377,8 @@ fn run_without_bubblewrap(
         .current_dir(src_dir)
         .env("GRAFT_DEST", output_dir)
         .env("TMPDIR", "/tmp")
+        .env("TAR_OPTIONS", "--no-same-owner")
+        .envs(version_vars.iter().map(|(key, value)| (key, value)))
         .status()
         .map_err(|e| format!("failed to run build commands for '{}': {}", pkg_name, e))?;
 
@@ -381,4 +400,16 @@ fn add_ro_bind_if_exists(command: &mut ProcessCommand, dest: &str) {
         command.arg("--ro-bind").arg(source).arg(dest);
     }
 
+}
+
+fn version_env(version: &SemanticVersion, prefix: &str) -> Vec<(String, String)> {
+    let mut vars = Vec::with_capacity(version.components.len() + 1);
+
+    vars.push((prefix.to_string(), version.to_string()));
+
+    for (index, component) in version.components.iter().enumerate() {
+        vars.push((format!("{}{}", prefix, index + 1), component.to_string()));
+    }
+
+    vars
 }
