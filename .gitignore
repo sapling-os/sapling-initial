@@ -1,2 +1,5 @@
 install/esp.img
 install/stage0-uefi
+install/mes
+install/mes.tar.gz
+install/rm_stage0.nsh

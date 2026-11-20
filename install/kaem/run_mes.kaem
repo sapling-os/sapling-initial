@@ -1,0 +1,6 @@
+cd /mes
+
+srcdest=/mes/
+GUILE_LOAD_PATH=/mes/mes/module:/mes/module
+MES_MAX_STRING=10000000
+posix-runner /mes/bin/mes-m2 /mes/mes-test.scm
