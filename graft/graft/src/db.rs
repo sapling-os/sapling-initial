@@ -1,0 +1,730 @@
+use crate::scion::{Dependency, PackageVersion, SemanticVersion};
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashSet;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallReason {
+    Explicit,
+    Dependency,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstalledPackage {
+    pub name: String,
+    pub version: SemanticVersion,
+    pub description: Option<String>,
+    pub website: Option<String>,
+    pub license: Option<String>,
+    pub reason: InstallReason,
+    pub deps: Vec<Dependency>,
+    pub installed_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Regular,
+    Directory,
+    Symlink,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackedFile {
+    pub kind: FileKind,
+    pub sha256: Option<String>,
+    pub path: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum DbError {
+    Io(io::Error),
+    NotFound(String),
+    CorruptRecord { pkg: String, detail: String },
+}
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DbError::Io(e) => write!(f, "database I/O error: {}", e),
+            DbError::NotFound(pkg) => write!(f, "package '{}' is not installed", pkg),
+            DbError::CorruptRecord { pkg, detail } => {
+                write!(f, "corrupt database entry for '{}': {}", pkg, detail)
+            }
+        }
+    }
+}
+
+impl std::error::Error for DbError {}
+
+impl From<io::Error> for DbError {
+    fn from(e: io::Error) -> Self {
+        DbError::Io(e)
+    }
+}
+
+pub struct Database {
+    root: PathBuf,
+    installed_dir: PathBuf,
+    tmp_dir: PathBuf,
+}
+
+impl Database {
+    pub fn open(root: &Path, db_directory: &Path) -> Self {
+        let base = if root == Path::new("/") {
+            db_directory.to_path_buf()
+        } else {
+            let rel_db = db_directory.strip_prefix("/").unwrap_or(db_directory);
+            root.join(rel_db)
+        };
+
+        Self {
+            root: root.to_path_buf(),
+            installed_dir: base.join("installed"),
+            tmp_dir: base.join("tmp"),
+        }
+    }
+
+    pub fn is_installed(&self, name: &str) -> bool {
+        self.installed_dir.join(name).join("manifest").is_file()
+    }
+
+    pub fn get(&self, name: &str) -> Result<InstalledPackage, DbError> {
+        let manifest_path = self.installed_dir.join(name).join("manifest");
+        if !manifest_path.exists() {
+            return Err(DbError::NotFound(name.to_string()));
+        }
+        let content = fs::read_to_string(&manifest_path)?;
+        parse_manifest(name, &content)
+    }
+
+    pub fn list_all(&self) -> Result<Vec<InstalledPackage>, DbError> {
+        if !self.installed_dir.exists() {
+            return Ok(Vec::new());
+        }
+
+        let mut packages = Vec::new();
+        for entry in fs::read_dir(&self.installed_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
+            let manifest_path = entry.path().join("manifest");
+            if manifest_path.is_file() {
+                let content = fs::read_to_string(&manifest_path)?;
+                packages.push(parse_manifest(&dir_name, &content)?);
+            }
+        }
+
+        packages.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(packages)
+    }
+
+    pub fn files(&self, name: &str) -> Result<Vec<TrackedFile>, DbError> {
+        let files_path = self.installed_dir.join(name).join("files");
+        if !files_path.exists() {
+            return Err(DbError::NotFound(name.to_string()));
+        }
+
+        let reader = BufReader::new(File::open(&files_path)?);
+        let mut tracked = Vec::new();
+
+        for (idx, line) in reader.lines().enumerate() {
+            let line = line?;
+            if line.is_empty() {
+                continue;
+            }
+            tracked.push(parse_file_line(name, idx + 1, &line)?);
+        }
+
+        Ok(tracked)
+    }
+
+    pub fn owns(&self, query_path: &Path) -> Result<Option<(String, TrackedFile)>, DbError> {
+        if !self.installed_dir.exists() {
+            return Ok(None);
+        }
+
+        let stripped = query_path.strip_prefix(&self.root).unwrap_or(query_path);
+        let target = stripped.strip_prefix("/").unwrap_or(stripped);
+
+        for entry in fs::read_dir(&self.installed_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let pkg_name = entry.file_name().to_string_lossy().into_owned();
+            let files_path = entry.path().join("files");
+            if !files_path.is_file() {
+                continue;
+            }
+
+            let reader = BufReader::new(File::open(&files_path)?);
+            for (idx, line) in reader.lines().enumerate() {
+                let line = line?;
+                if line.is_empty() {
+                    continue;
+                }
+                let record = parse_file_line(&pkg_name, idx + 1, &line)?;
+                if record.path == target {
+                    return Ok(Some((pkg_name, record)));
+                }
+            }
+        }
+
+        Ok(None)
+    }
+
+    pub fn reverse_deps(&self, target: &str) -> Result<Vec<String>, DbError> {
+        let mut required_by = Vec::new();
+        for pkg in self.list_all()? {
+            if pkg.name != target && pkg.deps.iter().any(|d| d.name == target) {
+                required_by.push(pkg.name);
+            }
+        }
+        Ok(required_by)
+    }
+
+    pub fn commit_install(
+        &self,
+        pkg: &InstalledPackage,
+        files: &[TrackedFile],
+    ) -> Result<(), DbError> {
+        fs::create_dir_all(&self.installed_dir)?;
+        fs::create_dir_all(&self.tmp_dir)?;
+
+        let pid = std::process::id();
+        let stage_dir = self.tmp_dir.join(format!(".stage-{}-{}", pkg.name, pid));
+        if stage_dir.exists() {
+            fs::remove_dir_all(&stage_dir)?;
+        }
+        fs::create_dir_all(&stage_dir)?;
+
+        let manifest_text = serialize_manifest(pkg);
+        fs::write(stage_dir.join("manifest"), manifest_text)?;
+
+        let mut files_writer = BufWriter::new(File::create(stage_dir.join("files"))?);
+        for f in files {
+            let kind_char = match f.kind {
+                FileKind::Regular => 'F',
+                FileKind::Directory => 'D',
+                FileKind::Symlink => 'L',
+            };
+            let hash_col = f.sha256.as_deref().unwrap_or("-");
+            let escaped_path = escape_str(&f.path.to_string_lossy());
+            writeln!(files_writer, "{}\t{}\t{}", kind_char, hash_col, escaped_path)?;
+        }
+        files_writer.flush()?;
+
+        let final_dir = self.installed_dir.join(&pkg.name);
+        let backup_dir = self.tmp_dir.join(format!(".backup-{}-{}", pkg.name, pid));
+
+        if final_dir.exists() {
+            if backup_dir.exists() {
+                fs::remove_dir_all(&backup_dir)?;
+            }
+            fs::rename(&final_dir, &backup_dir)?;
+        }
+
+        if let Err(e) = fs::rename(&stage_dir, &final_dir) {
+            if backup_dir.exists() {
+                let _ = fs::rename(&backup_dir, &final_dir);
+            }
+            return Err(DbError::Io(e));
+        }
+
+        if backup_dir.exists() {
+            let _ = fs::remove_dir_all(&backup_dir);
+        }
+
+        Ok(())
+    }
+
+    pub fn remove(&self, name: &str) -> Result<(), DbError> {
+        let pkg_dir = self.installed_dir.join(name);
+        if !pkg_dir.exists() {
+            return Err(DbError::NotFound(name.to_string()));
+        }
+        fs::remove_dir_all(pkg_dir)?;
+        Ok(())
+    }
+
+
+    pub fn tracked_dirs(&self) -> Result<HashSet<PathBuf>, DbError> {
+        let mut dirs = HashSet::new();
+
+        if !self.installed_dir.exists() {
+            return Ok(dirs);
+        }
+
+        for entry in fs::read_dir(&self.installed_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+
+            let files_path = entry.path().join("files");
+            if !files_path.is_file() {
+                continue;
+            }
+
+            let pkg_name = entry.file_name().to_string_lossy().into_owned();
+            let reader = BufReader::new(File::open(&files_path)?);
+
+            for (idx, line) in reader.lines().enumerate() {
+                let line = line?;
+                if line.is_empty() {
+                    continue;
+                }
+
+                let record = parse_file_line(&pkg_name, idx + 1, &line)?;
+                if record.kind == FileKind::Directory {
+                    dirs.insert(record.path);
+                }
+            }
+        }
+
+        Ok(dirs)
+    }
+
+    pub fn is_referenced_by_others(
+        &self,
+        query_path: &Path,
+        exclude_pkg: &str,
+    ) -> Result<bool, DbError> {
+        if !self.installed_dir.exists() {
+            return Ok(false);
+        }
+
+        for entry in fs::read_dir(&self.installed_dir)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+
+            let pkg_name = entry.file_name().to_string_lossy().into_owned();
+            if pkg_name == exclude_pkg {
+                continue;
+            }
+
+            let files_path = entry.path().join("files");
+            if !files_path.is_file() {
+                continue;
+            }
+
+            let reader = BufReader::new(File::open(&files_path)?);
+
+            for (idx, line) in reader.lines().enumerate() {
+                let line = line?;
+                if line.is_empty() {
+                    continue;
+                }
+
+                let record = parse_file_line(&pkg_name, idx + 1, &line)?;
+
+                if record.path == query_path || record.path.starts_with(query_path) {
+                    return Ok(true);
+                }
+            }
+        }
+
+        Ok(false)
+    }
+
+    pub fn uninstall(&self, name: &str) -> Result<(), DbError> {
+        let files = self.files(name)?;
+
+        for file in files.iter().filter(|f| f.kind != FileKind::Directory) {
+            if self.is_referenced_by_others(&file.path, name)? {
+                continue;
+            }
+
+            let path = self.root.join(&file.path);
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(DbError::Io(e)),
+            }
+        }
+
+        let mut dirs: Vec<&TrackedFile> = files
+            .iter()
+            .filter(|f| f.kind == FileKind::Directory)
+            .collect();
+
+        dirs.sort_by_key(|f| std::cmp::Reverse(f.path.components().count()));
+
+        for dir in dirs {
+            if self.is_referenced_by_others(&dir.path, name)? {
+                continue;
+            }
+
+            let path = self.root.join(&dir.path);
+            match fs::remove_dir(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(e) => return Err(DbError::Io(e)),
+            }
+        }
+
+        self.remove(name)
+    }
+
+    pub fn orphaned_dependencies(&self) -> Result<Vec<String>, DbError> {
+        let packages = self.list_all()?;
+
+        let mut reachable: HashSet<String> = HashSet::new();
+        let mut stack: Vec<String> = packages
+            .iter()
+            .filter(|pkg| pkg.reason == InstallReason::Explicit)
+            .map(|pkg| pkg.name.clone())
+            .collect();
+
+        while let Some(name) = stack.pop() {
+            if !reachable.insert(name.clone()) {
+                continue;
+            }
+
+            if let Ok(pkg) = self.get(&name) {
+                for dep in &pkg.deps {
+                    if !reachable.contains(&dep.name) {
+                        stack.push(dep.name.clone());
+                    }
+                }
+            }
+        }
+
+        let mut orphans: Vec<String> = packages
+            .into_iter()
+            .filter(|pkg| pkg.reason == InstallReason::Dependency)
+            .filter(|pkg| !reachable.contains(&pkg.name))
+            .map(|pkg| pkg.name)
+            .collect();
+
+        orphans.sort();
+        Ok(orphans)
+    }
+
+}
+
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Manifest Serialization & Parsing
+// ---------------------------------------------------------------------------
+
+fn serialize_manifest(pkg: &InstalledPackage) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("name={}\n", escape_str(&pkg.name)));
+    out.push_str(&format!("version={}\n", format_semver(&pkg.version)));
+
+    if let Some(ref desc) = pkg.description {
+        out.push_str(&format!("description={}\n", escape_str(desc)));
+    }
+    if let Some(ref web) = pkg.website {
+        out.push_str(&format!("website={}\n", escape_str(web)));
+    }
+    if let Some(ref lic) = pkg.license {
+        out.push_str(&format!("license={}\n", escape_str(lic)));
+    }
+
+    let reason_str = match pkg.reason {
+        InstallReason::Explicit => "explicit",
+        InstallReason::Dependency => "dependency",
+    };
+    out.push_str(&format!("reason={}\n", reason_str));
+    out.push_str(&format!("installed_at={}\n", pkg.installed_at));
+
+    for dep in &pkg.deps {
+        out.push_str(&format!(
+            "dep={} {}\n",
+            escape_str(&dep.name),
+            format_pkg_version(&dep.version)
+        ));
+    }
+
+    out
+}
+
+fn parse_manifest(pkg_hint: &str, input: &str) -> Result<InstalledPackage, DbError> {
+    let mut name: Option<String> = None;
+    let mut version: Option<SemanticVersion> = None;
+    let mut description: Option<String> = None;
+    let mut website: Option<String> = None;
+    let mut license: Option<String> = None;
+    let mut reason: Option<InstallReason> = None;
+    let mut installed_at: Option<u64> = None;
+    let mut deps: Vec<Dependency> = Vec::new();
+
+    for (idx, line) in input.lines().enumerate() {
+        let line_num = idx + 1;
+        if line.trim().is_empty() {
+            continue;
+        }
+
+        let (key, raw_val) = line.split_once('=').ok_or_else(|| DbError::CorruptRecord {
+            pkg: pkg_hint.to_string(),
+            detail: format!("line {}: expected 'key=value'", line_num),
+        })?;
+
+        match key {
+            "name" => name = Some(unescape_str(raw_val)),
+            "version" => {
+                let v = parse_semver(raw_val).map_err(|msg| DbError::CorruptRecord {
+                    pkg: pkg_hint.to_string(),
+                    detail: format!("line {}: invalid version '{}': {}", line_num, raw_val, msg),
+                })?;
+                version = Some(v);
+            }
+            "description" => description = Some(unescape_str(raw_val)),
+            "website" => website = Some(unescape_str(raw_val)),
+            "license" => license = Some(unescape_str(raw_val)),
+            "reason" => {
+                reason = match raw_val {
+                    "explicit" => Some(InstallReason::Explicit),
+                    "dependency" => Some(InstallReason::Dependency),
+                    other => {
+                        return Err(DbError::CorruptRecord {
+                            pkg: pkg_hint.to_string(),
+                            detail: format!("line {}: unknown install reason '{}'", line_num, other),
+                        })
+                    }
+                };
+            }
+            "installed_at" => {
+                let ts = raw_val.parse::<u64>().map_err(|_| DbError::CorruptRecord {
+                    pkg: pkg_hint.to_string(),
+                    detail: format!("line {}: invalid timestamp '{}'", line_num, raw_val),
+                })?;
+                installed_at = Some(ts);
+            }
+            "dep" => {
+                let (dep_name_raw, ver_raw) =
+                    raw_val.split_once(' ').ok_or_else(|| DbError::CorruptRecord {
+                        pkg: pkg_hint.to_string(),
+                        detail: format!("line {}: invalid dependency '{}'", line_num, raw_val),
+                    })?;
+                let dep_ver =
+                    parse_pkg_version(ver_raw).map_err(|msg| DbError::CorruptRecord {
+                        pkg: pkg_hint.to_string(),
+                        detail: format!(
+                            "line {}: invalid dependency version '{}': {}",
+                            line_num, ver_raw, msg
+                        ),
+                    })?;
+                deps.push(Dependency {
+                    name: unescape_str(dep_name_raw),
+                    version: dep_ver,
+                });
+            }
+            other => {
+                return Err(DbError::CorruptRecord {
+                    pkg: pkg_hint.to_string(),
+                    detail: format!("line {}: unknown key '{}'", line_num, other),
+                })
+            }
+        }
+    }
+
+    let missing = |field: &str| DbError::CorruptRecord {
+        pkg: pkg_hint.to_string(),
+        detail: format!("missing required field '{}'", field),
+    };
+
+    Ok(InstalledPackage {
+        name: name.ok_or_else(|| missing("name"))?,
+        version: version.ok_or_else(|| missing("version"))?,
+        description,
+        website,
+        license,
+        reason: reason.ok_or_else(|| missing("reason"))?,
+        deps,
+        installed_at: installed_at.ok_or_else(|| missing("installed_at"))?,
+    })
+}
+
+fn parse_file_line(pkg: &str, line_num: usize, line: &str) -> Result<TrackedFile, DbError> {
+    let mut parts = line.splitn(3, '\t');
+    let kind_str = parts.next().ok_or_else(|| DbError::CorruptRecord {
+        pkg: pkg.to_string(),
+        detail: format!("line {}: missing file kind", line_num),
+    })?;
+    let hash_str = parts.next().ok_or_else(|| DbError::CorruptRecord {
+        pkg: pkg.to_string(),
+        detail: format!("line {}: missing hash field", line_num),
+    })?;
+    let path_str = parts.next().ok_or_else(|| DbError::CorruptRecord {
+        pkg: pkg.to_string(),
+        detail: format!("line {}: missing path field", line_num),
+    })?;
+
+    let kind = match kind_str {
+        "F" => FileKind::Regular,
+        "D" => FileKind::Directory,
+        "L" => FileKind::Symlink,
+        other => {
+            return Err(DbError::CorruptRecord {
+                pkg: pkg.to_string(),
+                detail: format!("line {}: unknown file kind '{}'", line_num, other),
+            })
+        }
+    };
+
+    let sha256 = if hash_str == "-" {
+        None
+    } else {
+        Some(hash_str.to_string())
+    };
+
+    Ok(TrackedFile {
+        kind,
+        sha256,
+        path: PathBuf::from(unescape_str(path_str)),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Version & String Helpers
+// ---------------------------------------------------------------------------
+
+fn format_semver(v: &SemanticVersion) -> String {
+    if v.components.is_empty() {
+        return "0".to_string();
+    }
+    v.components
+        .iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn parse_semver(s: &str) -> Result<SemanticVersion, String> {
+    if s.is_empty() {
+        return Err("empty version string".to_string());
+    }
+    let mut components = Vec::new();
+    for part in s.split('.') {
+        let num = part
+            .parse::<usize>()
+            .map_err(|_| format!("non-numeric component '{}'", part))?;
+        components.push(num);
+    }
+    Ok(SemanticVersion::new(components))
+}
+
+fn format_pkg_version(pv: &PackageVersion) -> String {
+    match pv {
+        PackageVersion::Auto(inner) => format!("auto({})", format_pkg_version(inner)),
+        PackageVersion::Any => "*".to_string(),
+        PackageVersion::Exact(v) => format!("={}", format_semver(v)),
+        PackageVersion::Bounded {
+            lower_bound,
+            upper_bound,
+            excluded_versions,
+        } => {
+            let mut parts = Vec::new();
+            if let Some((v, inclusive)) = lower_bound {
+                let op = if *inclusive { ">=" } else { ">" };
+                parts.push(format!("{}{}", op, format_semver(v)));
+            }
+            if let Some((v, inclusive)) = upper_bound {
+                let op = if *inclusive { "<=" } else { "<" };
+                parts.push(format!("{}{}", op, format_semver(v)));
+            }
+            for ex in excluded_versions {
+                parts.push(format!("!={}", format_semver(ex)));
+            }
+            if parts.is_empty() {
+                "*".to_string()
+            } else {
+                parts.join(",")
+            }
+        }
+    }
+}
+
+fn parse_pkg_version(s: &str) -> Result<PackageVersion, String> {
+    let s = s.trim();
+    if s == "*" {
+        return Ok(PackageVersion::Any);
+    }
+    if let Some(inner) = s.strip_prefix("auto(").and_then(|rest| rest.strip_suffix(')')) {
+        return Ok(PackageVersion::Auto(Box::new(parse_pkg_version(inner)?)));
+    }
+    if let Some(ver_str) = s.strip_prefix('=') {
+        return Ok(PackageVersion::Exact(parse_semver(ver_str)?));
+    }
+
+    let mut lower_bound: Option<(SemanticVersion, bool)> = None;
+    let mut upper_bound: Option<(SemanticVersion, bool)> = None;
+    let mut excluded_versions: Vec<SemanticVersion> = Vec::new();
+
+    for clause in s.split(',') {
+        let clause = clause.trim();
+        if let Some(v) = clause.strip_prefix(">=") {
+            lower_bound = Some((parse_semver(v)?, true));
+        } else if let Some(v) = clause.strip_prefix('>') {
+            lower_bound = Some((parse_semver(v)?, false));
+        } else if let Some(v) = clause.strip_prefix("<=") {
+            upper_bound = Some((parse_semver(v)?, true));
+        } else if let Some(v) = clause.strip_prefix('<') {
+            upper_bound = Some((parse_semver(v)?, false));
+        } else if let Some(v) = clause.strip_prefix("!=") {
+            excluded_versions.push(parse_semver(v)?);
+        } else {
+            return Err(format!("unrecognized version clause '{}'", clause));
+        }
+    }
+
+    Ok(PackageVersion::Bounded {
+        lower_bound,
+        upper_bound,
+        excluded_versions,
+    })
+}
+
+fn escape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}

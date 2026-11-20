@@ -4,6 +4,10 @@ SCRIPTS_DIR := scripts
 SANDBOX     := $(SCRIPTS_DIR)/graft_sandbox
 MANIFEST    := $(RUST_DIR)/Cargo.toml
 
+VERSION     ?= $(shell sed -n 's/^version = "\([^"]*\)".*/\1/p' $(MANIFEST) | head -n1)
+PKG_DIR     ?= .
+TARBALL     := $(PKG_DIR)/$(BIN_NAME)-$(VERSION).tar.gz
+
 PROFILE     ?= release
 TARGET      ?=
 PACKAGES    ?=
@@ -12,12 +16,12 @@ SB_ARGS     ?=
 PREFIX      ?= /usr/local/
 BIN_DIR     ?= $(PREFIX)/bin
 
-ifeq ($(filter debug dev,$(profile)),)
+ifeq ($(filter debug dev,$(PROFILE)),)
     CARGO_PROFILE_FLAG := --release
     PROFILE_DIR        := release
 else
     CARGO_PROFILE_FLAG := 
-    PROFILE_DIR        := debug 
+    PROFILE_DIR        := debug
 endif
 
 ifdef TARGET
@@ -30,32 +34,45 @@ else
 endif
 
 .DEFAULT_GOAL := build
-.PHONY: build test sandbox install clean help
+.PHONY: build test sandbox install package clean help
 
 build:
-	cargo build --manifest-path $(MANIFEST) $(CARGO_PROFILE_FLAG) $(CARGO_TARGET_FLAG)
+	@cargo build --manifest-path $(MANIFEST) $(CARGO_PROFILE_FLAG) $(CARGO_TARGET_FLAG)
 
 test: build
-	cargo test --manifest-path $(MANIFEST) $(CARGO_TARGET_FLAG)
-	chmod +x $(SANDBOX)
-	$(SANDBOX) -c "$(BIN_NAME) --help" $(BIN_PATH)
+	@cargo test --manifest-path $(MANIFEST) $(CARGO_TARGET_FLAG) -- --no-capture
+	@chmod +x $(SANDBOX)
+	@$(SANDBOX) -c "$(BIN_NAME) --help" $(BIN_PATH)
 
 sandbox: build
-	chmod +x $(SANDBOX)
-	$(SANDBOX) $(SB_ARGS) $(BIN_PATH) $(PACKAGES)
+	@chmod +x $(SANDBOX)
+	@$(SANDBOX) $(SB_ARGS) $(BIN_PATH) $(PACKAGES)
 
 install: build
-	install -Dm755 $(BIN_PATH) $(DESTDIR)$(BINDIR)/$(BIN_NAME)
+	install -Dm755 $(BIN_PATH) $(DESTDIR)$(BIN_DIR)/$(BIN_NAME)
+
+package:
+	@mkdir -p $(PKG_DIR)
+	@tmp=$$(mktemp -d) && \
+	trap 'rm -rf "$$tmp"' EXIT && \
+	tar --exclude='./$(RUST_DIR)/target' \
+	    --exclude='./$(PKG_DIR)' \
+	    --exclude='./$(BIN_NAME)-*.tar.gz' \
+	    --exclude='./.git' \
+	    --transform='s,^\.,$(BIN_NAME)-$(VERSION),' \
+	    -czf "$$tmp/$(notdir $(TARBALL))" . && \
+	mv "$$tmp/$(notdir $(TARBALL))" $(TARBALL)
+	@printf "Created %s\n" "$(TARBALL)"
 
 clean:
-	cargo clean --manifest-path $(MANIFEST)
+	@cargo clean --manifest-path $(MANIFEST)
 
 help:
 	@printf "Targets:\n"
 	@printf "  make [build]   Build statically linked $(BIN_NAME) ($(PROFILE))\n"
 	@printf "  make test      Run Cargo tests and verify binary execution in sandbox\n"
 	@printf "  make sandbox   Build and enter interactive sandbox\n"
-	@printf "  make install   Install $(BIN_NAME) to $(DESTDIR)$(BINDIR)\n"
+	@printf "  make install   Install $(BIN_NAME) to $(DESTDIR)$(BIN_DIR)\n"
 	@printf "  make clean     Remove Cargo build artifacts\n"
 	@printf "\nVariables:\n"
 	@printf "  PROFILE=debug|release             (default: release)\n"
