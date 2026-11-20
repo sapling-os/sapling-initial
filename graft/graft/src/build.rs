@@ -340,7 +340,7 @@ fn run_with_bubblewrap(
     command
         .arg("--setenv")
         .arg("PATH")
-        .arg("/host/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        .arg("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/host/bin")
         .arg("--setenv")
         .arg("TAR_OPTIONS")
         .arg("--no-same-owner")

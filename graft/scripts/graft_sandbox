@@ -3,6 +3,7 @@ set -euo pipefail
 unset LD_LIBRARY_PATH LD_PRELOAD
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GRAFT_FILES_DIR="$SCRIPT_DIR/graft_files"
 WORKSPACE_NAME="$(openssl rand -hex 7)"
 WORKSPACE_DIR="${TMPDIR:-/tmp}/graft-sandbox-$WORKSPACE_NAME"
 
@@ -133,7 +134,17 @@ mkdir -p "$ROOTFS_DIR"/usr/{bin,sbin,lib,include,share,local}
 mkdir -p "$ROOTFS_DIR"/usr/local/{bin,sbin,lib,share}
 mkdir -p "$ROOTFS_DIR"/var/{lib,log,cache,tmp}
 mkdir -p "$ROOTFS_DIR"/var/cache/graft
+mkdir -p "$ROOTFS_DIR"/root/.config/helix
 mkdir -p "$HOST_BIN_DIR"
+
+if [ -d "$GRAFT_FILES_DIR" ]; then
+    while IFS= read -r -d '' src; do
+        rel="${src#"$GRAFT_FILES_DIR"/}"
+        dest="$ROOTFS_DIR/var/cache/graft/$rel"
+        mkdir -p "$(dirname "$dest")"
+        cp -a "$src" "$dest"
+    done < <(find "$GRAFT_FILES_DIR" -type f -name '*.graft' -print0)
+fi
 
 cat << 'EOF' > "$ROOTFS_DIR/etc/passwd"
 root:x:0:0:root:/root:/bin/sh
@@ -210,6 +221,26 @@ tar -xzf fzf-$V-linux_amd64.tar.gz
 install -Dm755 fzf $GRAFT_DEST/usr/local/bin/fzf
 EOF
 
+cat << 'EOF' > "$ROOTFS_DIR/root/.config/helix/config.toml"
+theme = "base16_default"
+
+[keys.normal]
+"n" = "move_visual_line_down"
+"e" = "move_visual_line_up"
+"j" = "search_next"
+"k" = "insert_mode"
+"i" = "move_char_right"
+"l" = "move_next_word_end"
+
+[keys.select]
+"n" = "extend_visual_line_down"
+"e" = "extend_visual_line_up"
+"j" = "search_next"
+"k" = "normal_mode"
+
+"i" = "extend_char_right"
+EOF
+
 # Seed the active terminal's terminfo entry as a regular writable file so
 # ncurses finds it even when ignoring TERMINFO_DIRS as root (uid 0)
 TERM_NAME="${TERM:-xterm-256color}"
@@ -238,8 +269,8 @@ HOST_TOOLS=(
     tar gzip xz zstd sha256sum
     head tail wc id env readelf
     objdump tput clear ping bwrap
-    nvim which curl git install
-    sysctl execvp
+    hx which curl git install
+    sysctl execvp gcc
 )
 
 bind_host_lib() {
@@ -325,6 +356,7 @@ fi
 
 cat << 'EOF' > "$WORKSPACE_DIR/bashrc"
 export PS1='\[\033[1;32m\](graft-sandbox)\[\033[0m\] \u@\h:\w '
+alias nvim=hx
 EOF
 
 
@@ -375,7 +407,7 @@ BWRAP_ARGS=(
     --setenv HOME /root
     --setenv TERM "${TERM:-xterm-256color}"
     --setenv PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/host/bin"
-    --setenv LD_LIBRARY_PATH /host/lib
+    --setenv LD_LIBRARY_PATH "/usr/local/lib:/usr/local/lib64:/usr/lib:/usr/lib64:/lib:/lib64:/host/lib"
     --chdir /root
 )
 
