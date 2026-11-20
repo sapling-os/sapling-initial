@@ -49,9 +49,9 @@ sandbox: build
 	@$(SANDBOX) $(SB_ARGS) $(BIN_PATH) $(PACKAGES)
 
 install: build
-	install -Dm755 $(BIN_PATH) $(DESTDIR)$(BINDIR)/$(BIN_NAME)
+	install -Dm755 $(BIN_PATH) $(DESTDIR)$(BIN_DIR)/$(BIN_NAME)
 
-package: clean 
+package:
 	@mkdir -p $(PKG_DIR)
 	@tmp=$$(mktemp -d) && \
 	trap 'rm -rf "$$tmp"' EXIT && \
@@ -72,7 +72,7 @@ help:
 	@printf "  make [build]   Build statically linked $(BIN_NAME) ($(PROFILE))\n"
 	@printf "  make test      Run Cargo tests and verify binary execution in sandbox\n"
 	@printf "  make sandbox   Build and enter interactive sandbox\n"
-	@printf "  make install   Install $(BIN_NAME) to $(DESTDIR)$(BINDIR)\n"
+	@printf "  make install   Install $(BIN_NAME) to $(DESTDIR)$(BIN_DIR)\n"
 	@printf "  make clean     Remove Cargo build artifacts\n"
 	@printf "\nVariables:\n"
 	@printf "  PROFILE=debug|release             (default: release)\n"
