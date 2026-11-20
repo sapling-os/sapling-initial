@@ -10,3 +10,6 @@ install/tccboot
 install/tinycc
 .vm/
 target/
+graft-*.tar.gz
+
+
