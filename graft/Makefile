@@ -40,7 +40,7 @@ build:
 	@cargo build --manifest-path $(MANIFEST) $(CARGO_PROFILE_FLAG) $(CARGO_TARGET_FLAG)
 
 test: build
-	@cargo test --manifest-path $(MANIFEST) $(CARGO_TARGET_FLAG) -- --no-capture
+	@cargo +1.90.0 test --manifest-path $(MANIFEST) $(CARGO_TARGET_FLAG) -- --no-capture
 	@chmod +x $(SANDBOX)
 	@$(SANDBOX) -c "$(BIN_NAME) --help" $(BIN_PATH)
 

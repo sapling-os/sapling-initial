@@ -65,7 +65,7 @@ fn files(db: Database, pkg_name: &String) -> Result<(), String> {
     println!("==================================");
     println!("{}:", pkg_name);
     for (i, f) in files.iter().enumerate() {
-        let p_string = match f.path.clone().into_string() {
+        let p_string = match f.path.clone().into_os_string().into_string() {
             Err(_) => return Err(format!("Path {:?} couldn't be coerced to String.", f.path)),
             Ok(s) => s
         };
@@ -96,7 +96,7 @@ fn owns(db: Database, config: &RuntimeConfig, file_path: &PathBuf) -> Result<(),
             )
         })?;
     
-    let p_string = match file_path.clone().into_string() {
+    let p_string = match file_path.clone().into_os_string().into_string() {
         Err(_) => return Err(format!("Path {:?} couldn't be coerced to String.", file_path)),
         Ok(s) => s
     };
