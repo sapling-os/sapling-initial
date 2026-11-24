@@ -1,0 +1,70 @@
+@metadata
+name: gcc-hostbuild
+description: C & C++ Compiler
+website: https://www.gnu.org/software/gcc/
+version: auto
+license: GPL-3.0
+
+@deps
+binutils-hostbuild
+
+@makedeps
+gmp-src
+mpfr-src
+mpc-src
+
+@source
+index_url: https://ftp.gnu.org/gnu/gcc/
+index_match: gcc-{1}.{2}.{3}
+source_url: https://ftp.gnu.org/gnu/gcc/gcc-{1}.{2}.{3}/gcc-{1}.{2}.{3}.tar.xz
+hash: auto
+
+@prepare
+tar -xf gcc-$V.tar.xz
+cd gcc-$V
+mkdir -p gmp mpfr mpc
+tar -xf /usr/src/gmp.tar.xz  --strip-components=1 -C gmp
+tar -xf /usr/src/mpfr.tar.xz --strip-components=1 -C mpfr
+tar -xf /usr/src/mpc.tar.xz  --strip-components=1 -C mpc
+case $(uname -m) in
+  x86_64)
+    sed -e '/m64=/s/lib64/lib/' \
+        -i.orig gcc/config/i386/t-linux64
+ ;;
+esac
+mkdir build
+
+@build
+cd build
+../configure                      \
+    --target=x86_64-lfs-linux-gnu \
+    --prefix=/tools               \
+    --with-glibc-version=2.44     \
+    --with-sysroot=/              \
+    --with-newlib                 \
+    --without-headers             \
+    --enable-default-pie          \
+    --enable-default-ssp          \
+    --disable-fixincludes         \
+    --disable-nls                 \
+    --disable-shared              \
+    --disable-multilib            \
+    --disable-threads             \
+    --disable-libatomic           \
+    --disable-libgomp             \
+    --disable-libquadmath         \
+    --disable-libssp              \
+    --disable-libvtv              \
+    --disable-libstdcxx           \
+    --enable-languages=c,c++
+
+make -j$(nproc) || {
+    echo "=== libgcc/config.log ==="
+    grep -A 35 "checking for suffix of object files" x86_64-lfs-linux-gnu/libgcc/config.log
+    exit 1
+}
+
+@install
+make DESTDIR=$GRAFT_DEST install
+cat ../gcc/{limitx,glimits,limity}.h > \
+  "$($GRAFT_DEST/tools/bin/x86_64-lfs-linux-gnu-gcc -print-file-name=include)/limits.h"

@@ -39,7 +39,7 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
             if !install_deps {return Err(format!("Package {} requires dependencies that aren't installed, and --no-deps is not enabled.", target))}
         }
         
-        build_and_install_dependencies(config, &mut db, &mut version_provider, &deps_to_build, "Building", "Failed to install dependency contents located at path {output_dir}")?;
+        build_and_install_dependencies(config, &mut db, &mut version_provider, &deps_to_build, "Building")?;
 
         println!("\nBuilding Package {}",target);
         let (src_dir, output_dir) = construct_temp_env(config, &target)?; 
@@ -57,9 +57,16 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
         build_scion_pkg(target_scion_file, &mut db, src_dir, output_dir.clone(), config, &v_env)?;
         if install_pkgs {
             println!("\nInstalling Package {}",target);
-            crate::install::install_package(&config.root, &output_dir, &installed_target, &mut db).map_err(|_| "Failed to install dependency contents located at path {output_dir}")?;
-
-            build_and_install_dependencies(config, &mut db, &mut version_provider, &post_build_rebuilds, "Rebuilding", "Failed to reinstall dependency contents located at path {output_dir}")?;
+            crate::install::install_package(&config.root, &output_dir, &installed_target, &mut db)
+                .map_err(|e| {
+                    format!(
+                        "Failed to install '{}' from '{}': {}",
+                        target,
+                        output_dir.display(),
+                        e
+                    )
+                })?;
+            build_and_install_dependencies(config, &mut db, &mut version_provider, &post_build_rebuilds, "Rebuilding")?;
         } else if post_build_rebuilds.len() > 0 {
             println!("WARNING: Couldn't rebuild depenencies - package {target} wasn't installed");
         }
@@ -75,7 +82,6 @@ fn build_and_install_dependencies(
     version_provider: &mut dyn VersionProvider,
     build_layers: &crate::deps::BuildLayers,
     action: &str,
-    install_failure: &str,
 ) -> Result<(), String> {
     for (i, build_stage) in build_layers.iter().enumerate() {
         if config.verbose { println!("Building Dependencies Stage {}", (i+1)) }
@@ -103,7 +109,15 @@ fn build_and_install_dependencies(
             
             build_scion_pkg(dep_scion_file, db, src_dir, output_dir.clone(), config, &v_env)?;
             println!("  Installing Dependency {}.", dep.name);
-            crate::install::install_package(&config.root, &output_dir, &installed, db).map_err(|_| install_failure)?
+            crate::install::install_package(&config.root, &output_dir, &installed, db).map_err(|e|
+                    format!(
+                        "Failed to install dependency '{}' from '{}' while {}: {}",
+                        dep.name,
+                        output_dir.display(),
+                        action.to_lowercase(),
+                        e
+                    )
+                )?
         } 
     }
     Ok(())
@@ -113,15 +127,15 @@ pub fn get_scion_file_path_from_name(config: &RuntimeConfig, pkg: &String) -> Re
     
     let scions_path = config.root.join(config.scion_directory.clone());
     let target = format!("{}.{}", pkg, FILE_EXTENSION);
-    resolve_scion_path(scions_path.as_path(), pkg).map_err(|_| format!("Couldn't find scion file for pkg '{}'", pkg))
+    resolve_scion_path(scions_path.as_path(), pkg).map_err(|_| format!("Couldn't find graft file for pkg '{}'", pkg))
 }
 
 pub fn get_scion_file_from_name(config: &RuntimeConfig, pkg: &String) -> Result<ScionFile, String> {
     
     let build_file_path: PathBuf = get_scion_file_path_from_name(config, pkg)?;
-    let scion_file_text = std::fs::read_to_string(build_file_path).map_err(|_| format!("Couldn't read scion file for pkg '{}'", pkg))?;
+    let scion_file_text = std::fs::read_to_string(build_file_path).map_err(|_| format!("Couldn't read graft file for pkg '{}'", pkg))?;
 
-    Ok(crate::scion::parse_scion(&scion_file_text).map_err(|e| format!("Failed to parse scion file for pkg '{}' with error:\n{}", pkg, e))?)
+    Ok(crate::scion::parse_scion(&scion_file_text).map_err(|e| format!("Failed to parse graft file for pkg '{}' with error:\n{}", pkg, e))?)
 }
 
 pub fn resolve_scion_path(scions_path: &Path, pkg: &String) -> io::Result<PathBuf> {
@@ -311,7 +325,7 @@ fn run_with_bubblewrap(
         .arg("/");
 
     for path in [
-        "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/host", "/nix", "/opt",
+        "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/host", "/nix", "/opt", "/tools"
     ] {
         add_ro_bind_if_exists(&mut command, path);
     }

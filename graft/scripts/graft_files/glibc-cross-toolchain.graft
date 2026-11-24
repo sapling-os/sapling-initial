@@ -1,0 +1,58 @@
+@metadata
+name: glibc-cross-toolchain
+description: glibc
+website: https://www.gnu.org/software/libc/
+version: 2.44
+license: GPL-3.0
+
+@deps
+linux-api-headers
+binutils-hostbuild
+gcc-hostbuild
+
+@source
+index_url: https://ftp.gnu.org/gnu/libc/
+index_match: glibc-{1}.{2}
+source_url: https://ftpmirror.gnu.org/glibc/glibc-{1}.{2}.tar.xz
+hash: auto
+
+@source
+source_url: file+https://www.linuxfromscratch.org/patches/lfs/13.1/glibc-fhs-1.patch
+
+@source
+source_url: file+https://www.linuxfromscratch.org/patches/lfs/13.1/glibc-2.44-upstream_fixes-1.patch
+
+@prepare
+if [ ! -e /lib64/ld-linux-x86-64.so.2 ] && [ -e /host/lib/ld-linux-x86-64.so.2 ]; then
+  mkdir -p /lib64
+  ln -sfv /host/lib/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+fi
+
+tar -xf glibc-$V.tar.xz
+cd glibc-$V
+patch -Np1 -i ../glibc-fhs-1.patch
+patch -Np1 -i ../glibc-$V-upstream_fixes-1.patch
+
+mkdir build
+cd build
+echo "rootsbindir=/usr/sbin" > configparms
+
+@build
+export M4=/host/bin/m4
+../configure                             \
+      --prefix=/usr                      \
+      --host=x86_64-lfs-linux-gnu        \
+      --build=$(../scripts/config.guess) \
+      --disable-nscd                     \
+      libc_cv_slibdir=/usr/lib           \
+      --enable-kernel=5.10
+
+make -j$(nproc)
+
+@install
+make DESTDIR=$GRAFT_DEST install
+sed '/RTLDLIST=/s@/usr@@g' -i $GRAFT_DEST/usr/bin/ldd
+
+install -d "$GRAFT_DEST/lib64"
+ln -sfv ../usr/lib/ld-linux-x86-64.so.2 "$GRAFT_DEST/lib64/ld-linux-x86-64.so.2"
+ln -sfv ../usr/lib/ld-linux-x86-64.so.2 "$GRAFT_DEST/lib64/ld-lsb-x86-64.so.3"

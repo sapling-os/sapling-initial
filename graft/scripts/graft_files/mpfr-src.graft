@@ -1,0 +1,13 @@
+@metadata
+name: mpfr-src
+version: auto
+website: https://www.gnu.org/software/mpfr/
+
+@source
+index_url: https://ftp.gnu.org/gnu/mpfr/
+index_match: mpfr-{1}.{2}.{3}.tar.xz
+source_url: https://ftp.gnu.org/gnu/mpfr/mpfr-{1}.{2}.{3}.tar.xz
+hash: auto
+
+@install
+install -Dm644 mpfr-$V.tar.xz "$GRAFT_DEST/usr/src/mpfr.tar.xz"

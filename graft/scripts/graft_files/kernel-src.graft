@@ -1,0 +1,12 @@
+@metadata
+name: kernel-src
+version: auto < 8
+
+@source
+index_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/
+index_match: linux-{1}.{2}.{3}.tar.xz
+source_url: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-{1}.{2}.{3}.tar.xz
+hash: auto
+
+@install
+install -Dm644 linux-$V.tar.xz "$GRAFT_DEST/usr/src/linux.tar.xz"

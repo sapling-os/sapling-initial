@@ -406,12 +406,22 @@ pub fn parse_scion(input: &str) -> Result<ScionFile, ParseError> {
 
     for (idx, raw_line) in input.lines().enumerate() {
         let line_num = idx + 1;
-        let line = strip_comment(raw_line).trim();
+        let stripped = strip_comment(raw_line).trim();
+        let in_command_section = matches!(
+            current_section,
+            Some(Section::Prepare | Section::Build | Section::Install)
+        );
+        let line = if in_command_section {
+            raw_line.trim()
+        } else {
+            stripped
+        };
+
         if line.is_empty() {
             continue;
         }
 
-        if let Some(tag) = line.strip_prefix('@') {
+        if let Some(tag) = stripped.strip_prefix('@') {
             if let Some(src_builder) = current_source.take() {
                 sources.push(src_builder.build()?);
             }
@@ -442,6 +452,13 @@ pub fn parse_scion(input: &str) -> Result<ScionFile, ParseError> {
                     ));
                 }
             });
+            continue;
+        }
+
+        if in_command_section
+            && stripped.is_empty()
+            && !matches!(line, ";;" | ";&" | ";;&")
+        {
             continue;
         }
 
@@ -1408,6 +1425,54 @@ make DESTDIR="$GRAFT_DEST" install
             ]
         );
         assert_eq!(scion.install_cmds, vec!["make DESTDIR=\"$GRAFT_DEST\" install"]);
+    }
+
+    #[test]
+    fn test_command_sections_preserve_shell_semicolons() {
+        let input = r#"
+@metadata ; inline comments still work in metadata
+name: shell-syntax
+version: 1.0.0
+
+@prepare
+if [ -x /bin/sh ]; then
+  echo yes
+fi
+case $(uname -m) in
+  x86_64)
+    echo 64
+    ;;
+esac
+echo 'a;b'
+
+@build
+make -j"$(nproc)"
+
+@install
+install -Dm755 app "$GRAFT_DEST/usr/bin/app"
+"#;
+
+        let scion = ScionFile::parse(input).expect("shell syntax should parse");
+        assert_eq!(scion.metadata.name, "shell-syntax");
+        assert_eq!(
+            scion.prep_cmds,
+            vec![
+                "if [ -x /bin/sh ]; then",
+                "echo yes",
+                "fi",
+                "case $(uname -m) in",
+                "x86_64)",
+                "echo 64",
+                ";;",
+                "esac",
+                "echo 'a;b'",
+            ]
+        );
+        assert_eq!(scion.build_cmds, vec!["make -j\"$(nproc)\""]);
+        assert_eq!(
+            scion.install_cmds,
+            vec!["install -Dm755 app \"$GRAFT_DEST/usr/bin/app\""]
+        );
     }
 
     #[test]

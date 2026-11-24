@@ -1,0 +1,30 @@
+@metadata
+name: linux-api-headers
+version: auto < 8
+website: https://kernel.org
+
+@source
+index_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/
+index_match: linux-{1}.{2}.{3}.tar.xz
+source_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-{1}.{2}.{3}.tar.xz
+hash: auto
+
+@makedeps
+gcc-hostbuild
+binutils-hostbuild
+
+@prepare
+ls
+tar -xf linux-$V.tar.xz
+cd linux-$V
+make mrproper
+
+@build
+make headers
+find usr/include -type f ! -name '*.h' -delete
+
+@install
+install -d "$GRAFT_DEST/usr/include"
+cp -rv usr/include/. "$GRAFT_DEST/usr/include/"
+
+

@@ -25,97 +25,46 @@ Options:
   --net               Enable network access inside the sandbox (disabled by default)
   -c, --command CMD   Run CMD non-interactively and exit (useful for test suites)
   -h, --help          Show this help message
-
-Examples:
-  graft_sb ./target/x86_64-unknown-linux-musl/debug/graft
-  graft_sb --keep ./target/release/graft ./built-packages
-  graft_sb -c "graft install /repo/zlib-1.3.1.tar.zst" ./target/release/graft ./packages
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --keep)
-            KEEP_WORKSPACE=1
-            shift
-            ;;
-        --net)
-            ALLOW_NET=1
-            shift
-            ;;
+        --keep) KEEP_WORKSPACE=1; shift ;;
+        --net)  ALLOW_NET=1; shift ;;
         -c|--command)
             CUSTOM_CMD="${2:-}"
-            if [ -z "$CUSTOM_CMD" ]; then
-                echo "Error: --command requires an argument." >&2
-                exit 1
-            fi
+            [ -n "$CUSTOM_CMD" ] || { echo "Error: --command requires an argument." >&2; exit 1; }
             shift 2
             ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        -*)
-            echo "Error: Unknown option '$1'" >&2
-            usage >&2
-            exit 1
-            ;;
+        -h|--help) usage; exit 0 ;;
+        -*) echo "Error: Unknown option '$1'" >&2; usage >&2; exit 1 ;;
         *)
             if [ -z "$PKGMGR_BIN" ]; then
                 PKGMGR_BIN="$1"
             elif [ -z "$REPO_DIR" ]; then
                 REPO_DIR="$1"
             else
-                echo "Error: Unexpected argument '$1'" >&2
-                usage >&2
-                exit 1
+                echo "Error: Unexpected argument '$1'" >&2; usage >&2; exit 1
             fi
             shift
             ;;
     esac
 done
 
-if [ -z "$PKGMGR_BIN" ]; then
-    echo "Error: Path to your package manager binary is required." >&2
-    usage >&2
-    exit 1
-fi
-
-if ! command -v bwrap >/dev/null 2>&1; then
-    echo "Error: 'bwrap' (bubblewrap) is not installed or not in PATH." >&2
-    exit 1
-fi
-
-if [ ! -f "$PKGMGR_BIN" ] || [ ! -x "$PKGMGR_BIN" ]; then
-    echo "Error: Package manager binary '$PKGMGR_BIN' does not exist or is not executable." >&2
-    exit 1
-fi
+[ -n "$PKGMGR_BIN" ] || { echo "Error: Path to your package manager binary is required." >&2; usage >&2; exit 1; }
+command -v bwrap >/dev/null 2>&1 || { echo "Error: 'bwrap' is not installed." >&2; exit 1; }
+[ -f "$PKGMGR_BIN" ] && [ -x "$PKGMGR_BIN" ] || { echo "Error: '$PKGMGR_BIN' is not executable." >&2; exit 1; }
 
 PKGMGR_REAL="$(realpath -m "$PKGMGR_BIN")"
 PKGMGR_NAME="$(basename "$PKGMGR_REAL")"
 
-is_dynamically_linked() {
-    local bin="$1"
-    if command -v readelf >/dev/null 2>&1; then
-        readelf -l "$bin" 2>/dev/null | grep -q 'INTERP'
-    else
-        local out
-        out="$(ldd "$bin" 2>&1 || true)"
-        [[ "$out" != *"not a dynamic executable"* && "$out" != *"statically linked"* ]]
-    fi
-}
-
-if is_dynamically_linked "$PKGMGR_REAL"; then
-    echo "Warning: '$PKGMGR_NAME' appears to be dynamically linked." >&2
-    echo "         It will fail to execute inside the empty LFS rootfs unless built statically" >&2
-    echo "         (e.g., --target x86_64-unknown-linux-musl or RUSTFLAGS='-C target-feature=+crt-static')." >&2
+if readelf -l "$PKGMGR_REAL" 2>/dev/null | grep -q 'INTERP'; then
+    echo "Warning: '$PKGMGR_NAME' is dynamically linked and may fail without host libs." >&2
 fi
 
 if [ -n "$REPO_DIR" ]; then
-    if [ ! -d "$REPO_DIR" ]; then
-        echo "Error: Packages directory '$REPO_DIR' does not exist." >&2
-        exit 1
-    fi
+    [ -d "$REPO_DIR" ] || { echo "Error: Packages directory '$REPO_DIR' does not exist." >&2; exit 1; }
     REPO_REAL="$(realpath -m "$REPO_DIR")"
 fi
 
@@ -128,15 +77,19 @@ trap cleanup EXIT
 
 ROOTFS_DIR="$WORKSPACE_DIR/rootfs"
 HOST_BIN_DIR="$WORKSPACE_DIR/host-bin"
+HOST_LIB_DIR="$WORKSPACE_DIR/host-lib"
+HOST_LIBEXEC_DIR="$WORKSPACE_DIR/host-libexec"
 
-mkdir -p "$ROOTFS_DIR"/{bin,sbin,lib,lib64,etc,opt,root,home,tmp,run,var,host}
-mkdir -p "$ROOTFS_DIR"/usr/{bin,sbin,lib,include,share,local}
+mkdir -p "$ROOTFS_DIR"/{bin,sbin,lib,lib/locale,lib64,etc,opt,root,home,tmp,run,var,host,tools}
+mkdir -p "$ROOTFS_DIR"/usr/{bin,sbin,lib,include,share,share/locale/local}
 mkdir -p "$ROOTFS_DIR"/usr/local/{bin,sbin,lib,share}
-mkdir -p "$ROOTFS_DIR"/var/{lib,log,cache,tmp}
-mkdir -p "$ROOTFS_DIR"/var/cache/graft
+mkdir -p "$ROOTFS_DIR"/tools/{bin,sbin,lib,include,share,etc}
+mkdir -p "$ROOTFS_DIR"/var/{lib,log,cache,tmp} "$ROOTFS_DIR"/var/cache/graft
 mkdir -p "$ROOTFS_DIR"/root/.config/helix
-mkdir -p "$HOST_BIN_DIR"
+mkdir -p "$HOST_BIN_DIR" "$HOST_LIB_DIR" "$HOST_LIBEXEC_DIR"
+chmod 0755 "$ROOTFS_DIR" "$ROOTFS_DIR/root"
 
+# Seed .graft recipes
 if [ -d "$GRAFT_FILES_DIR" ]; then
     while IFS= read -r -d '' src; do
         rel="${src#"$GRAFT_FILES_DIR"/}"
@@ -176,19 +129,26 @@ ID=lfs
 PRETTY_NAME="Linux From Scratch Package Sandbox"
 EOF
 
+cat << 'EOF' > "$ROOTFS_DIR/etc/locale.gen"
+en_US.UTF-8 UTF-8
+EOF
+
+# Priority: standard system dirs > /tools > /host/lib
 cat << 'EOF' > "$ROOTFS_DIR/etc/ld.so.conf"
-/lib
-/lib64
+include /etc/ld.so.conf.d/*.conf
+/usr/local/lib
+/usr/local/lib64
 /usr/lib
 /usr/lib64
-/usr/local/lib
+/lib
+/lib64
+/tools/lib
+/tools/lib64
+/host/lib
 EOF
 
 cat << 'EOF' > "$ROOTFS_DIR/etc/graft.toml"
-# /etc/graft.toml - System configuration for graft
-
 scion_directory = "/var/cache/graft/"
-# root = "/"
 
 [defaults]
 no_deps = false
@@ -203,7 +163,8 @@ version: 1.0.0
 @deps
 fzf_download
 EOF
-cat <<'EOF' > "$ROOTFS_DIR/var/cache/graft/fzf_download.graft"
+
+cat << 'EOF' > "$ROOTFS_DIR/var/cache/graft/fzf_download.graft"
 @metadata
 name: fzf_download
 version: auto >= 0.1.0
@@ -237,16 +198,13 @@ theme = "base16_default"
 "e" = "extend_visual_line_up"
 "j" = "search_next"
 "k" = "normal_mode"
-
 "i" = "extend_char_right"
 EOF
 
-# Seed the active terminal's terminfo entry as a regular writable file so
-# ncurses finds it even when ignoring TERMINFO_DIRS as root (uid 0)
+# Terminfo
 TERM_NAME="${TERM:-xterm-256color}"
 TERM_SUBDIR="${TERM_NAME:0:1}"
 IFS=':' read -ra HOST_TERMINFO_PATHS <<< "${TERMINFO:-}:${TERMINFO_DIRS:-}:$HOME/.terminfo:/etc/terminfo:/lib/terminfo:/usr/share/terminfo:/usr/share/misc/terminfo"
-
 for tdir in "${HOST_TERMINFO_PATHS[@]}"; do
     [ -z "$tdir" ] && continue
     if [ -f "$tdir/$TERM_SUBDIR/$TERM_NAME" ]; then
@@ -257,51 +215,69 @@ for tdir in "${HOST_TERMINFO_PATHS[@]}"; do
     fi
 done
 
-BWRAP_HOST_ARGS=()
+if [ -d /usr/share/i18n ]; then
+    mkdir -p "$ROOTFS_DIR/usr/share/i18n" "$ROOTFS_DIR/usr/share/locale" "$ROOTFS_DIR/usr/lib/locale"
+    cp -a /usr/share/i18n/. "$ROOTFS_DIR/usr/share/i18n/"
+    if [ -f /usr/share/locale/locale.alias ]; then
+        cp -L /usr/share/locale/locale.alias "$ROOTFS_DIR/usr/share/locale/locale.alias"
+    else
+        : > "$ROOTFS_DIR/usr/share/locale/locale.alias"
+    fi
+    if command -v localedef >/dev/null 2>&1; then
+        localedef --prefix="$ROOTFS_DIR" -i en_US -f UTF-8 en_US.UTF-8 2>/dev/null || true
+    fi
+fi
+
+BWRAP_HOST_ARGS=(
+    "--ro-bind" "$HOST_BIN_DIR" "/host/bin"
+    "--ro-bind" "$HOST_LIB_DIR" "/host/lib"
+    "--ro-bind" "$HOST_LIBEXEC_DIR" "/host/libexec"
+)
+
 declare -A SEEN_LIBS
 declare -A SEEN_INTERPS
 PRIMARY_INTERP=""
 
-HOST_TOOLS=(
-    bash ls cat cp mv rm mkdir
-    rmdir ln chmod chown stat
-    readlink realpath find grep
-    tar gzip xz zstd sha256sum
-    head tail wc id env readelf
-    objdump tput clear ping bwrap
-    hx which curl git install
-    sysctl execvp gcc
-)
+bind_host_dir() {
+    local src="$1"
+    local dest="$2"
+    [ -d "$src" ] || return 0
+    case "$dest" in
+        /host/bin/*)     mkdir -p "$HOST_BIN_DIR/${dest#/host/bin/}" ;;
+        /host/lib/*)     mkdir -p "$HOST_LIB_DIR/${dest#/host/lib/}" ;;
+        /host/libexec/*) mkdir -p "$HOST_LIBEXEC_DIR/${dest#/host/libexec/}" ;;
+        *)               mkdir -p "$ROOTFS_DIR$dest" ;;
+    esac
+    BWRAP_HOST_ARGS+=("--ro-bind" "$src" "$dest")
+}
 
 bind_host_lib() {
     local real_lib="$1"
-    local name="$2"
+    local name="${2%/}"
+    [ -e "$real_lib" ] || return 0
+    if [ -d "$real_lib" ]; then
+        bind_host_dir "$real_lib" "/host/lib/$name"
+        return 0
+    fi
     if [ -z "${SEEN_LIBS[$name]:-}" ]; then
+        mkdir -p "$(dirname "$HOST_LIB_DIR/$name")"
+        touch "$HOST_LIB_DIR/$name"
         BWRAP_HOST_ARGS+=("--ro-bind" "$real_lib" "/host/lib/$name")
         SEEN_LIBS[$name]=1
     fi
 }
 
-for tool in "${HOST_TOOLS[@]}"; do
-    tool_path="$(command -v "$tool" 2>/dev/null || true)"
-    [ -z "$tool_path" ] && continue
-
-    tool_real="$(realpath -m "$tool_path")"
-    # Only bind compiled ELF binaries (skip shell script wrappers)
-    magic="$(LC_ALL=C head -c 2 "$tool_real" 2>/dev/null || true)"
-    [[ "$magic" != $'\x7fE' ]] && continue
-
-    BWRAP_HOST_ARGS+=("--ro-bind" "$tool_real" "/host/libexec/$tool")
-
+collect_elf_deps() {
+    local elf="$1"
     while IFS= read -r line; do
         if [[ "$line" =~ ^[[:space:]]*(/[^[:space:]]+) ]]; then
-            # Program interpreter (PT_INTERP), with or without a '=>' target
             interp="${BASH_REMATCH[1]}"
             if [ -e "$interp" ]; then
                 real_interp="$(realpath -m "$interp")"
                 if [ -z "${SEEN_INTERPS[$interp]:-}" ]; then
                     mkdir -p "$ROOTFS_DIR$(dirname "$interp")"
-                    BWRAP_HOST_ARGS+=("--ro-bind" "$real_interp" "$interp")
+                    cp -L "$real_interp" "$ROOTFS_DIR$interp"
+                    chmod 0755 "$ROOTFS_DIR$interp"
                     SEEN_INTERPS[$interp]=1
                     [ -z "$PRIMARY_INTERP" ] && PRIMARY_INTERP="$interp"
                 fi
@@ -312,60 +288,293 @@ for tool in "${HOST_TOOLS[@]}"; do
             lib_path="${BASH_REMATCH[2]}"
             if [ -e "$lib_path" ]; then
                 real_lib="$(realpath -m "$lib_path")"
-                # Bind under BOTH the exact DT_NEEDED soname and the resolved basename
                 bind_host_lib "$real_lib" "$soname"
                 bind_host_lib "$real_lib" "$(basename "$lib_path")"
             fi
         fi
-    done < <(ldd "$tool_real" 2>/dev/null || true)
+    done < <(ldd "$elf" 2>/dev/null || true)
+}
+
+HOST_TOOLS=(
+    bash sh ls cat cp mv rm mkdir rmdir ln chmod chown stat uname date file
+    readlink realpath find xargs grep egrep fgrep sed awk gawk sort uniq cut tr tee
+    head tail wc id env expr printf test "[" pwd echo true false touch
+    sleep mktemp dirname basename dd od comm join paste split nproc whoami
+    cc gcc g++ c++ cpp as ld ld.bfd ar ranlib nm strip objcopy objdump pod2man
+    readelf strings size make ldconfig diff cmp patch file m4 bison flex strace
+    perl python3 makeinfo install-info pkg-config autoconf automake anlocal execve
+    tar gzip gunzip zcat bzip2 bunzip2 bzcat xz unxz zstd unzstd locale localedef locale-gen
+    sha256sum sha512sum md5sum tput clear ping bwrap hx which curl git install sysctl
+)
+
+LOOKUP_PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+
+for tool in "${HOST_TOOLS[@]}"; do
+    tool_path="$(PATH="$LOOKUP_PATH" type -P "$tool" 2>/dev/null || true)"
+    [ -z "$tool_path" ] && continue
+
+    tool_real="$(realpath -m "$tool_path")"
+    magic="$(LC_ALL=C head -c 2 "$tool_real" 2>/dev/null || true)"
+    [ "$magic" = $'\x7fE' ] && collect_elf_deps "$tool_real"
+
+    case "$tool" in
+        perl)
+            cp -L "$tool_real" "$HOST_LIBEXEC_DIR/perl"
+            chmod 0755 "$HOST_LIBEXEC_DIR/perl"
+            ;;
+        cc|gcc|g++|c++|cpp|python3|file|bison)
+            touch "$HOST_LIBEXEC_DIR/$tool"
+            BWRAP_HOST_ARGS+=("--ro-bind" "$tool_real" "/host/libexec/$tool")
+            ;;
+        *)
+            touch "$HOST_BIN_DIR/$tool"
+            BWRAP_HOST_ARGS+=("--ro-bind" "$tool_real" "/host/bin/$tool")
+            ;;
+    esac
 done
 
-if [ -z "$PRIMARY_INTERP" ]; then
-    echo "Error: Could not detect host ELF dynamic linker via ldd." >&2
-    exit 1
-fi
+[ -n "$PRIMARY_INTERP" ] || { echo "Error: Could not detect host dynamic linker." >&2; exit 1; }
+REAL_PRIMARY_INTERP="$(realpath -m "$PRIMARY_INTERP")"
 
-TRAMPOLINE_SRC="$SCRIPT_DIR/trampoline.c"
-HOST_CC="$(command -v cc || command -v gcc || command -v clang || true)"
+# Support musl hosts where ldconfig is not used (system > /tools > /host)
+printf '/usr/local/lib\n/usr/lib\n/lib\n/tools/lib\n/host/lib\n' > "$ROOTFS_DIR/etc/ld-musl-$(uname -m).path"
 
-if [ -n "$HOST_CC" ] && [ -f "$TRAMPOLINE_SRC" ]; then
-    HAS_ARGV0=0
-    if "$PRIMARY_INTERP" --help 2>&1 | grep -q -- '--argv0'; then
-        HAS_ARGV0=1
+HOST_CC="$(command -v gcc || command -v cc || true)"
+HOST_CXX="$(command -v g++ || command -v c++ || true)"
+[ -n "$HOST_CC" ] || { echo "Error: Host C compiler (gcc/cc) not found." >&2; exit 1; }
+
+GCC_TARGET="$("$HOST_CC" -dumpmachine)"
+COMPILER_PATH_LIST=""
+
+for gcc_base in /usr/libexec/gcc /usr/lib/gcc; do
+    if [ -d "$gcc_base" ]; then
+        bind_host_dir "$gcc_base" "/host/${gcc_base#/usr/}"
+        while IFS= read -r -d '' gcc_bin; do
+            collect_elf_deps "$gcc_bin"
+        done < <(find "$gcc_base" -type f -executable -print0 2>/dev/null)
+
+        if [ -d "$gcc_base/$GCC_TARGET" ]; then
+            ver_dir="$(find "$gcc_base/$GCC_TARGET" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+            if [ -n "$ver_dir" ]; then
+                COMPILER_PATH_LIST="${COMPILER_PATH_LIST:+$COMPILER_PATH_LIST:}/host/${ver_dir#/usr/}"
+            fi
+        fi
     fi
+done
 
-    "$HOST_CC" -O2 \
-        -DPRIMARY_INTERP="\"$PRIMARY_INTERP\"" \
-        -DHAS_ARGV0="$HAS_ARGV0" \
-        -Wl,-rpath,/host/lib \
-        "$TRAMPOLINE_SRC" \
-        -o "$HOST_BIN_DIR/.trampoline"
+# Bind host /usr/include to /host/include (keeps sandbox /usr/include 100% clean)
+bind_host_dir "/usr/include" "/host/include"
 
-    for tool in "${HOST_TOOLS[@]}"; do
-        ln -s ".trampoline" "$HOST_BIN_DIR/$tool"
-    done
-    ln -s "/host/bin/bash" "$ROOTFS_DIR/bin/sh"
-else
-    for tool in "${HOST_TOOLS[@]}"; do
-        printf 'exec "%s" --library-path /host/lib "/host/libexec/%s" "$@"\n' \
-            "$PRIMARY_INTERP" "$tool" > "$HOST_BIN_DIR/$tool"
-        chmod +x "$HOST_BIN_DIR/$tool"
-    done
-    ln -s "/host/bin/bash" "$ROOTFS_DIR/bin/sh"
+# Header priority: standard /usr/local/include & /usr/include (native) > /tools/include > /host/include
+HOST_C_INC="/tools/include:/host/include"
+[ -d "/usr/include/$GCC_TARGET" ] && HOST_C_INC="$HOST_C_INC:/host/include/$GCC_TARGET"
+
+HOST_CXX_INC=""
+if [ -n "$HOST_CXX" ]; then
+    while IFS= read -r inc_dir; do
+        inc_dir="${inc_dir#"${inc_dir%%[![:space:]]*}"}"
+        [ -n "$inc_dir" ] || continue
+        real_inc="$(realpath -m "$inc_dir")"
+        case "$real_inc" in
+            /usr/include/*)
+                HOST_CXX_INC="${HOST_CXX_INC:+$HOST_CXX_INC:}/host/include/${real_inc#/usr/include/}"
+                ;;
+            /usr/lib/gcc/*|/usr/libexec/gcc/*)
+                HOST_CXX_INC="${HOST_CXX_INC:+$HOST_CXX_INC:}/host/${real_inc#/usr/}"
+                ;;
+        esac
+    done < <("$HOST_CXX" -E -x c++ - -v </dev/null 2>&1 | awk '/#include <\.\.\.> search starts here:/{flag=1;next}/End of search list/{flag=0}flag')
 fi
+HOST_CXX_INC="/tools/include${HOST_CXX_INC:+:$HOST_CXX_INC}:${HOST_C_INC#/tools/include:}"
+
+# Stage CRT startup files, dev libraries (including libgcc_s.so & libstdc++.so),
+# and path-rewritten GNU ld linker scripts into /host/lib
+stage_host_dev_item() {
+    local item="$1"
+    local src_path
+    src_path="$("$HOST_CC" -print-file-name="$item" 2>/dev/null || true)"
+    [ -n "$src_path" ] && [ "$src_path" != "$item" ] && [ -e "$src_path" ] || return 0
+
+    local real_src
+    real_src="$(realpath -m "$src_path")"
+
+    local head_bytes
+    head_bytes="$(LC_ALL=C head -c 4 "$real_src" 2>/dev/null || true)"
+    if [[ "$head_bytes" != $'\x7fELF' && "$head_bytes" != '!<ar' ]] && grep -Iq . "$real_src" 2>/dev/null; then
+        local script_content
+        script_content="$(cat "$real_src")"
+        set -f
+        for token in $(tr '()' '  ' < "$real_src"); do
+            if [[ "$token" == /* ]] && [ -e "$token" ]; then
+                local real_tok base_tok
+                real_tok="$(realpath -m "$token")"
+                base_tok="$(basename "$token")"
+                if [ "$real_tok" = "$REAL_PRIMARY_INTERP" ]; then
+                    script_content="${script_content//"$token"/"$PRIMARY_INTERP"}"
+                    continue
+                fi
+                bind_host_lib "$real_tok" "$base_tok"
+                script_content="${script_content//"$token"/"/host/lib/$base_tok"}"
+            fi
+        done
+        set +f
+        printf '%s\n' "$script_content" > "$HOST_LIB_DIR/$item"
+        SEEN_LIBS[$item]=1
+    else
+        bind_host_lib "$real_src" "$item"
+        bind_host_lib "$real_src" "$(basename "$real_src")"
+    fi
+}
+
+DEV_ITEMS=(
+    crt1.o crti.o crtn.o Scrt1.o gcrt1.o
+    libc.so libc_nonshared.a libm.so libmvec.so
+    libpthread.a librt.a libdl.a perl5/
+    libgcc_s.so libgcc_s.so.1 libstdc++.so libstdc++.so.6
+    libatomic.so libatomic.so.1 libdebuginfod.so.1 libdebuginfod.so
+    libz.so libzstd.so libgmp.so libmpfr.so libmpc.so libisl.so
+)
+for item in "${DEV_ITEMS[@]}"; do
+    stage_host_dev_item "$item"
+done
+
+# Isolate host Perl @INC modules under /host
+PERL_INC_PATHS=""
+HOST_PERL5_LIB_DIRS=""
+if [ -e "$HOST_LIBEXEC_DIR/perl" ]; then
+    for host_p5 in /usr/lib/perl5 /lib/perl5; do
+        [ -d "$host_p5" ] || continue
+        bind_host_dir "$host_p5" "/host/lib/perl5"
+        while IFS= read -r -d '' perl_so; do
+            collect_elf_deps "$perl_so"
+        done < <(find "$host_p5" -type f -name '*.so*' -print0 2>/dev/null)
+
+        while IFS= read -r -d '' psub; do
+            HOST_PERL5_LIB_DIRS="${HOST_PERL5_LIB_DIRS:+$HOST_PERL5_LIB_DIRS:}/host/lib/perl5${psub#"$host_p5"}"
+        done < <(find "$host_p5" -type d -print0 2>/dev/null)
+        break
+    done
+
+    while IFS= read -r pdir; do
+        [ -d "$pdir" ] || continue
+        case "$pdir" in
+            /usr/lib/perl5|/usr/lib/perl5/*)
+                PERL_INC_PATHS="${PERL_INC_PATHS:+$PERL_INC_PATHS:}/host/lib/perl5${pdir#/usr/lib/perl5}"
+                ;;
+            /usr/*)
+                bind_host_dir "$pdir" "/host/${pdir#/usr/}"
+                PERL_INC_PATHS="${PERL_INC_PATHS:+$PERL_INC_PATHS:}/host/${pdir#/usr/}"
+                ;;
+        esac
+    done < <(perl -e 'print join("\n", grep { m{^/usr/} } @INC), "\n"' 2>/dev/null || true)
+
+    [ -n "$HOST_PERL5_LIB_DIRS" ] && PERL_INC_PATHS="${PERL_INC_PATHS:+$PERL_INC_PATHS:}$HOST_PERL5_LIB_DIRS"
+
+    cat << EOF > "$HOST_BIN_DIR/perl"
+#!/host/bin/sh
+export PERL5LIB="\${PERL5LIB:+\$PERL5LIB:}$PERL_INC_PATHS"
+exec -a "\$0" /host/libexec/perl "\$@"
+EOF
+    chmod +x "$HOST_BIN_DIR/perl"
+fi
+
+# Search path priority: system > /tools > /host
+SANDBOX_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/tools/sbin:/tools/bin:/host/bin"
+HOST_COMPILER_PATH="${COMPILER_PATH_LIST:+$COMPILER_PATH_LIST:}/usr/local/bin:/usr/bin:/bin:/tools/bin:/host/bin"
+HOST_LIBRARY_PATH="/usr/local/lib:/usr/local/lib64:/usr/lib:/usr/lib64:/lib:/lib64:/tools/lib:/tools/lib64:/host/lib${HOST_PERL5_LIB_DIRS:+:$HOST_PERL5_LIB_DIRS}"
+# Self-contained wrappers for host compiler drivers (GCC_EXEC_PREFIX stays scoped here
+# so /tools/bin/gcc or /usr/bin/gcc use their own prefixes once installed)
+for drv in cc gcc g++ c++ cpp; do
+    if [ -e "$HOST_LIBEXEC_DIR/$drv" ]; then
+        cat << EOF > "$HOST_BIN_DIR/$drv"
+#!/host/bin/sh
+export GCC_EXEC_PREFIX="\${GCC_EXEC_PREFIX:-/host/lib/gcc/}"
+export COMPILER_PATH="\${COMPILER_PATH:-$HOST_COMPILER_PATH}"
+export LIBRARY_PATH="\${LIBRARY_PATH:-$HOST_LIBRARY_PATH}"
+export C_INCLUDE_PATH="\${C_INCLUDE_PATH:-$HOST_C_INC}"
+export CPLUS_INCLUDE_PATH="\${CPLUS_INCLUDE_PATH:-$HOST_CXX_INC}"
+exec -a "\$0" /host/libexec/$drv "\$@"
+EOF
+        chmod +x "$HOST_BIN_DIR/$drv"
+    fi
+done
+
+# Isolate host Python stdlib under /host
+if [ -e "$HOST_LIBEXEC_DIR/python3" ]; then
+    PY_STDLIB="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))' 2>/dev/null || true)"
+    if [ -n "$PY_STDLIB" ] && [[ "$PY_STDLIB" == /usr/* ]] && [ -d "$PY_STDLIB" ]; then
+        bind_host_dir "$PY_STDLIB" "/host/${PY_STDLIB#/usr/}"
+        cat << 'EOF' > "$HOST_BIN_DIR/python3"
+#!/host/bin/sh
+export PYTHONHOME="${PYTHONHOME:-/host}"
+exec -a "$0" /host/libexec/python3 "$@"
+EOF
+        chmod +x "$HOST_BIN_DIR/python3"
+    else
+        ln -sf "/host/libexec/python3" "$HOST_BIN_DIR/python3"
+    fi
+fi
+
+if [ -e "$HOST_LIBEXEC_DIR/bison" ]; then
+    BISON_DATA=""
+    for bpath in /usr/share/bison /usr/local/share/bison; do
+        if [ -d "$bpath" ]; then
+            bind_host_dir "$bpath" "/host/share/bison"
+            BISON_DATA="/host/share/bison"
+            break
+        fi
+    done
+    cat << EOF > "$HOST_BIN_DIR/bison"
+#!/host/bin/sh
+${BISON_DATA:+export BISON_PKGDATADIR="\${BISON_PKGDATADIR:-$BISON_DATA}"}
+exec -a "\$0" /host/libexec/bison "\$@"
+EOF
+    chmod +x "$HOST_BIN_DIR/bison"
+fi
+
+if [ -e "$HOST_LIBEXEC_DIR/file" ]; then
+    MAGIC_PATH=""
+    for mpath in /usr/share/misc/magic.mgc /usr/share/file/magic.mgc /usr/lib/file/magic.mgc; do
+        if [ -f "$mpath" ]; then
+            bind_host_dir "$(dirname "$mpath")" "/host/share/file"
+            MAGIC_PATH="/host/share/file/$(basename "$mpath")"
+            break
+        fi
+    done
+    cat << EOF > "$HOST_BIN_DIR/file"
+#!/host/bin/sh
+${MAGIC_PATH:+export MAGIC="\${MAGIC:-$MAGIC_PATH}"}
+exec -a "\$0" /host/libexec/file "\$@"
+EOF
+    chmod +x "$HOST_BIN_DIR/file"
+fi
+
+
+# Isolate git-core helpers under /host/libexec/git-core
+GIT_EXEC_PATH="$(git --exec-path 2>/dev/null || true)"
+if [ -n "$GIT_EXEC_PATH" ] && [ -d "$GIT_EXEC_PATH" ]; then
+    bind_host_dir "$GIT_EXEC_PATH" "/host/libexec/git-core"
+fi
+
+# Standard root symlinks (writable in rootfs so package installs cleanly replace them)
+ln -sf "/host/bin/sh"      "$ROOTFS_DIR/bin/sh"
+ln -sf "/host/bin/bash"    "$ROOTFS_DIR/bin/bash"
+ln -sf "/host/bin/sh"      "$ROOTFS_DIR/usr/bin/sh"
+ln -sf "/host/bin/env"     "$ROOTFS_DIR/usr/bin/env"
+ln -sf "/host/bin/perl"    "$ROOTFS_DIR/usr/bin/perl"
+ln -sf "/host/bin/python3" "$ROOTFS_DIR/usr/bin/python3"
+[ -e "$HOST_BIN_DIR/file" ] && ln -sf "/host/bin/file" "$ROOTFS_DIR/usr/bin/file"
 
 cat << 'EOF' > "$WORKSPACE_DIR/bashrc"
 export PS1='\[\033[1;32m\](graft-sandbox)\[\033[0m\] \u@\h:\w '
 alias nvim=hx
+eval "$(graft --completions bash)"
 EOF
 
-
-if [ -e /etc/resolv.conf ]; then
-    cp -L /etc/resolv.conf "$ROOTFS_DIR/etc/resolv.conf"
-fi
+[ -e /etc/resolv.conf ] && cp -L /etc/resolv.conf "$ROOTFS_DIR/etc/resolv.conf"
 
 for nss_lib in libnss_dns.so.2 libnss_files.so.2; do
-    for lib_dir in /usr/lib /lib /usr/lib64 /lib64; do
+    for lib_dir in /usr/lib /lib /usr/lib64 /lib64 "/usr/lib/$GCC_TARGET" "/lib/$GCC_TARGET"; do
         if [ -e "$lib_dir/$nss_lib" ]; then
             bind_host_lib "$(realpath -m "$lib_dir/$nss_lib")" "$nss_lib"
             break
@@ -375,20 +584,14 @@ done
 
 if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
     mkdir -p "$ROOTFS_DIR/etc/ssl/certs"
-    cp -L /etc/ssl/certs/ca-certificates.crt \
-        "$ROOTFS_DIR/etc/ssl/certs/ca-certificates.crt"
+    cp -L /etc/ssl/certs/ca-certificates.crt "$ROOTFS_DIR/etc/ssl/certs/ca-certificates.crt"
 fi
-
-GIT_EXEC_PATH="$(git --exec-path)"
 
 BWRAP_ARGS=(
     --unshare-user
     --uid 0
     --gid 0
-    --cap-add CAP_SETUID
-    --cap-add CAP_SETGID
-    --cap-add CAP_SYS_ADMIN
-    --cap-add CAP_SETFCAP
+    --cap-add ALL
     --unshare-pid
     --unshare-uts
     --unshare-ipc
@@ -399,25 +602,27 @@ BWRAP_ARGS=(
     --dev /dev
     --tmpfs /tmp
     --tmpfs /run
-    --ro-bind "$GIT_EXEC_PATH" "$GIT_EXEC_PATH"
-    --ro-bind "$HOST_BIN_DIR" /host/bin
     --ro-bind "$WORKSPACE_DIR/bashrc" /host/bashrc
     --ro-bind "$PKGMGR_REAL" "/usr/local/bin/$PKGMGR_NAME"
     "${BWRAP_HOST_ARGS[@]}"
     --setenv HOME /root
     --setenv TERM "${TERM:-xterm-256color}"
-    --setenv PATH "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/host/bin"
-    --setenv LD_LIBRARY_PATH "/usr/local/lib:/usr/local/lib64:/usr/lib:/usr/lib64:/lib:/lib64:/host/lib"
+    --setenv PATH "$SANDBOX_PATH"
+    --setenv LD_LIBRARY_PATH "$HOST_LIBRARY_PATH"
+    --setenv LIBRARY_PATH "$HOST_LIBRARY_PATH"
+    --setenv C_INCLUDE_PATH "$HOST_C_INC"
+    --setenv CPLUS_INCLUDE_PATH "$HOST_CXX_INC"
+    --setenv COMPILER_PATH "$HOST_COMPILER_PATH"
+    --setenv GIT_EXEC_PATH "/host/libexec/git-core"
+    --setenv LANGUAGE "en_US.UTF-8"
+    --setenv LANG     "en_US.UTF-8"
+    --setenv LC_ALL   "en_US.UTF-8"
+    --setenv PERL5LIB "$PERL_INC_PATHS"
     --chdir /root
 )
 
-if [ "$ALLOW_NET" -eq 0 ]; then
-    BWRAP_ARGS+=(--unshare-net)
-fi
-
-if [ -n "${REPO_REAL:-}" ]; then
-    BWRAP_ARGS+=(--ro-bind "$REPO_REAL" /repo)
-fi
+[ "$ALLOW_NET" -eq 0 ] && BWRAP_ARGS+=(--unshare-net)
+[ -n "${REPO_REAL:-}" ] && BWRAP_ARGS+=(--ro-bind "$REPO_REAL" /repo)
 
 EXIT_CODE=0
 if [ -z "$CUSTOM_CMD" ]; then
@@ -428,13 +633,12 @@ if [ -z "$CUSTOM_CMD" ]; then
     echo "  Rootfs : $ROOTFS_DIR"
     echo "  Net    : $([ "$ALLOW_NET" -eq 1 ] && echo "enabled" || echo "disabled (use --net to enable)")"
     echo "============================================================"
-    bwrap "${BWRAP_ARGS[@]}" "$PRIMARY_INTERP" --library-path /host/lib /host/libexec/bash --rcfile /host/bashrc -i || EXIT_CODE=$?
+    bwrap "${BWRAP_ARGS[@]}" /host/bin/bash -c \
+        'mkdir -p /etc/ld.so.conf.d; /host/bin/find /host/lib/perl5 -type d 2>/dev/null > /etc/ld.so.conf.d/perl5.conf; /host/bin/ldconfig 2>/dev/null || true; exec /host/bin/bash --rcfile /host/bashrc -i' || EXIT_CODE=$?
 else
-    bwrap "${BWRAP_ARGS[@]}" "$PRIMARY_INTERP" --library-path /host/lib /host/libexec/bash -c "$CUSTOM_CMD" || EXIT_CODE=$?
+    bwrap "${BWRAP_ARGS[@]}" /host/bin/bash -c \
+        'mkdir -p /etc/ld.so.conf.d; /host/bin/find /host/lib/perl5 -type d 2>/dev/null > /etc/ld.so.conf.d/perl5.conf; /host/bin/ldconfig 2>/dev/null || true; exec /host/bin/bash -c "$1"' _ "$CUSTOM_CMD" || EXIT_CODE=$?
 fi
 
-if [ "$KEEP_WORKSPACE" -eq 1 ]; then
-    echo "Sandbox preserved at: $WORKSPACE_DIR/rootfs"
-fi
-
+[ "$KEEP_WORKSPACE" -eq 1 ] && echo "Sandbox preserved at: $WORKSPACE_DIR/rootfs"
 exit "$EXIT_CODE"

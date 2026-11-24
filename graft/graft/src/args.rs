@@ -1,7 +1,7 @@
-use core::option::Option;
 use std::env;
 use std::path::PathBuf;
 use std::process;
+use std::path::Path;
 
 #[derive(Debug)]
 pub struct Config {
@@ -16,7 +16,7 @@ pub struct Config {
 #[derive(Debug)]
 pub enum Command {
     Sync { syncfile: PathBuf },
-    /// Fetch and build .scion files; don't install
+    /// Fetch and build .graft files; don't install
     Build { targets: Vec<String> },
     /// Build (if needed) and install packages
     Install { targets: Vec<String> },
@@ -24,8 +24,10 @@ pub enum Command {
     Remove { targets: Vec<String> },
     /// Inspect local package database
     Query(QueryKind),
-    /// Inspect contents of the scion file asociated with a package name.
+    /// Inspect contents of the graft file asociated with a package name.
     Inspect{ targets: Vec<String> },
+    /// Lists availible uninstalled graft files. 
+    Avail
 }
 
 #[derive(Debug)]
@@ -78,16 +80,16 @@ pub fn parse() -> Result<Config, String> {
             }
             "-f" | "--force" => force = true,
             "--no-deps" => no_deps = true,
-            "--scion-directory" | "-sd" => {
+            "--graft-directory" | "-gd" => {
                 let val = args
                     .next()
                     .ok_or_else(|| format!("Flag '{}' requires a directory path", arg))?;
                 scion_directory = Some(PathBuf::from(val));
             }
-            _ if arg.starts_with("--scion-directory=") => {
-                let val = &arg["--scion-directory=".len()..];
+            _ if arg.starts_with("--graft-directory=") => {
+                let val = &arg["--graft-directory=".len()..];
                 if val.is_empty() {
-                    return Err("Flag '--scion-directory=' requires a non-empty path".into());
+                    return Err("Flag '--graft-directory=' requires a non-empty path".into());
                 }
                 scion_directory = Some(PathBuf::from(val));
             }
@@ -141,9 +143,14 @@ pub fn parse() -> Result<Config, String> {
         }
         "query" | "q" => parse_query(query_flag, targets)?,
         "sync" | "s" => {
-            if targets.len() != 1 {return Err(format!("Provide the `sync` command with exactly one path."))}
+            if targets.len() > 1 {return Err(format!("Provide the `sync` command with no more than one path."))}
             let sync_path = PathBuf::from(targets[0].clone());
             Command::Sync { syncfile: sync_path }
+        }
+        "avail" | "a" => {
+            if targets.len() != 0 {return Err(format!("Provide the `avail` command with no additional arguments."))}
+            Command::Avail
+
         }
         _ => return Err(format!("Unknown command: '{}'\nRun 'graft --help' for usage.", sub)),
     };
@@ -160,7 +167,7 @@ pub fn parse() -> Result<Config, String> {
 
 fn require_targets(targets: &[String], cmd: &str) -> Result<(), String> {
     if targets.is_empty() {
-        Err(format!("'graft {}' requires at least one package name or .scion path", cmd))
+        Err(format!("'graft {}' requires at least one package name or .graft path", cmd))
     } else {
         Ok(())
     }
@@ -184,11 +191,11 @@ pub fn print_help(program_name: String, examples: bool) {
             concat!(
                 "EXAMPLES:\n",
                 "    {0} build neovim\n",
-                "    {0} b ./custom/custom_package.scion\n",
+                "    {0} b ./custom/custom_package.graft\n",
                 "    {0} build --no-deps ffmpeg\n\n",
                 "    {0} install git tmux curl\n",
                 "    {0} i -f mesa\n",
-                "    {0} install -sd /var/cache/scions --no-deps htop\n\n",
+                "    {0} install -sd /var/cache/graft --no-deps htop\n\n",
                 "    {0} remove neovim tmux\n",
                 "    {0} r --force openssl\n\n",
                 "    {0} query\n",
@@ -211,10 +218,12 @@ USAGE:
 
 COMMANDS:
     sync,    s    Sync system packages to the latest discoverable versions that meets all criteria.
-    build,   b    Build .scion recipes without installing
+    build,   b    Build .graft recipes without installing
     install, i    Build and install packages
     remove,  r    Remove installed packages
     query,   q    Query installed packages (default: list all)
+    avail,   a    List information about uninstalled pacakges for which graft files exist.
+    inspect, in   List information about a graft file.
 
 
 QUERY OPTIONS:
@@ -224,7 +233,7 @@ QUERY OPTIONS:
 GLOBAL OPTIONS:
     -r,  --root <DIR>       Operate on an alternate root (default: /)
     -f,  --force            Overwrite conflicting files, ignore reverse deps, and allow installation without bubblewrap
-    -sd, --scion-directory  Look for scion files in set directory. Defaults to location in /etc/graft.toml
+    -gd, --graft-directory  Look for graft files in set directory. Defaults to location in /etc/graft.toml
          --no-deps          Skip dependency resolution
     -h,  --help             Print help information
     -he, --help-examples    Print help information with examples.
@@ -238,4 +247,138 @@ GLOBAL OPTIONS:
     );
 }
 
+pub fn handle_completion_if_requested() {
+    let mut args = env::args().skip(1);
+    match args.next().as_deref() {
+        Some("--completions") => {
+            let shell = args.next().unwrap_or_default();
+            print_shell_script(&shell);
+            process::exit(0);
+        }
+        Some("--complete") => {
+            let words: Vec<String> = args.collect();
+            run_completion(&words);
+            process::exit(0);
+        }
+        _ => {}
+    }
+}
 
+fn run_completion(words: &[String]) {
+    let (completed_words, current) = match words.split_last() {
+        Some((last, rest)) => (rest, last.as_str()),
+        None => (&[][..], ""),
+    };
+
+    let mut root: Option<PathBuf> = None;
+    let mut scion_directory: Option<PathBuf> = None;
+    let mut query_owns = false;
+    let mut sub_command: Option<&str> = None;
+    let mut expect_dir_value = false;
+
+    for arg in completed_words {
+        if expect_dir_value {
+            expect_dir_value = false;
+            continue;
+        }
+        match arg.as_str() {
+            "-gd" | "--graft-directory" => expect_dir_value = true,
+            _ if arg.starts_with("--graft-directory=") => {
+                scion_directory = Some(PathBuf::from(&arg["--graft-directory=".len()..]));
+            }
+            "-r" | "--root" => expect_dir_value = true,
+            _ if arg.starts_with("--root=") => {
+                root = Some(PathBuf::from(&arg["--root=".len()..]));
+            }
+            "-o" | "--owns" => query_owns = true,
+            _ if arg.starts_with('-') => {}
+            _ if sub_command.is_none() => sub_command = Some(arg.as_str()),
+            _ => {}
+        }
+    }
+
+    if let Some(prev) = completed_words.last() {
+        if matches!(prev.as_str(), "-gd" | "--graft-directory" | "-r" | "--root") {
+            println!("__DIR__");
+            return;
+        }
+    }
+    for pair in completed_words.windows(2) {
+        match pair[0].as_str() {
+            "-gd" | "--graft-directory" => scion_directory = Some(PathBuf::from(&pair[1])),
+            "-r" | "--root" => root = Some(PathBuf::from(&pair[1])),
+            _ => {}
+        }
+    }
+
+    if current.starts_with('-') {
+        let flags = [
+            "--root", "--force", "--graft-directory", "--no-deps",
+            "--verbose", "--files", "--owns", "--help", "--version",
+            "-r", "-f", "-gd", "-v", "-l", "-o", "-h", "-V",
+        ];
+        for flag in flags {
+            if flag.starts_with(current) {
+                println!("{flag}");
+            }
+        }
+        return;
+    }
+
+    let Some(sub) = sub_command else {
+        let commands = ["sync", "build", "install", "remove", "query", "avail", "inspect"];
+        for cmd in commands {
+            if cmd.starts_with(current) {
+                println!("{cmd}");
+            }
+        }
+        return;
+    };
+
+    match sub {
+        "build" | "b" | "install" | "i" | "inspect" | "in" => {
+            let graft_dir = scion_directory
+                .as_deref()
+                .unwrap_or_else(|| Path::new("/var/cache/graft/"));
+
+            if let Ok(pkgs) = crate::inspect::get_file_stems(graft_dir, ".graft") {
+                for pkg in pkgs {
+                    if pkg.starts_with(current) {
+                        println!("{pkg}");
+                    }
+                }
+            }
+        }
+        "remove" | "r" | "query" | "q" => {
+            if query_owns {
+                println!("__FILE__");
+                return;
+            }
+            let root_path = root.as_deref().unwrap_or_else(|| Path::new("/"));
+            let db_path = Path::new("/var/cache/graft/db");
+            let db = crate::db::Database::open(root_path, db_path);
+            if let Ok(installed) = db.list_all() {
+                for pkg in installed {
+                    if pkg.name.starts_with(current) {
+                        println!("{}", pkg.name);
+                    }
+                }
+            }
+        }
+        "sync" | "s" => println!("__FILE__"),
+        _ => {}
+    }
+}
+
+fn print_shell_script(shell: &str) {
+    let script = match shell {
+        "bash" => include_str!("../completions/graft.bash"),
+        "zsh" => include_str!("../completions/graft.zsh"),
+        "fish" => include_str!("../completions/graft.fish"),
+        _ => {
+            eprintln!("Unsupported shell '{}'. Supported: bash, zsh, fish", shell);
+            process::exit(1);
+        }
+    };
+    print!("{script}");
+}

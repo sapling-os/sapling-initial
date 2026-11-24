@@ -1,0 +1,13 @@
+@metadata
+name: gmp-src
+version: auto
+website: https://www.gnu.org/software/gcc/
+
+@source
+index_url: https://ftp.gnu.org/gnu/gmp/
+index_match: gmp-{1}.{2}.{3}.tar.xz
+source_url: https://ftp.gnu.org/gnu/gmp/gmp-{1}.{2}.{3}.tar.xz
+hash: auto
+
+@install
+install -Dm644 gmp-$V.tar.xz "$GRAFT_DEST/usr/src/gmp.tar.xz"

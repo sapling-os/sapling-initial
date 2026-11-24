@@ -1,0 +1,37 @@
+@metadata
+name: binutils-hostbuild
+description: a collection of command-line utilities for assembling, linking, inspecting, and modifying object files, libraries, and executable binaries.
+website: https://www.gnu.org/software/binutils/
+version: auto
+license: GPL-3.0
+
+@source
+index_url: https://sourceware.org/pub/binutils/releases/
+index_match: binutils-{1}.{2}.{3}.tar.xz
+source_url: https://sourceware.org/pub/binutils/releases/binutils-{1}.{2}.{3}.tar.xz
+hash: auto
+hash_algorithm: sha512
+
+@makedeps
+; builds using bootsprapped tools, no tracked dependencies
+
+@prepare
+tar -xvf binutils-$V.tar.xz
+cd binutils-$V
+mkdir -p build
+cd build
+
+../configure --prefix=/tools               \
+             --with-sysroot=/              \
+             --target=x86_64-lfs-linux-gnu \
+             --disable-nls                 \
+             --enable-gprofng=no           \
+             --disable-werror              \
+             --enable-new-dtags            \
+             --enable-default-hash-style=gnu
+
+@build
+make -j$(nproc)
+
+@install
+make DESTDIR=$GRAFT_DEST install

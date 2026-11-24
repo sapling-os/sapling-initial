@@ -21,6 +21,7 @@ fn is_root() -> bool { unsafe { geteuid() == 0 } }
 
 
 fn main() {
+    args::handle_completion_if_requested();
     let cli_config = match args::parse() {
         Ok(c) => c,
         Err(e) => {
@@ -48,6 +49,7 @@ fn main() {
         Command::Install{ .. } => build::handle_build_and_install_all_targets(&config, true, true),
         Command::Remove{ .. } => remove::handle_remove(&config),
         Command::Inspect{ .. } => inspect::handle_inspect(&config),
+        Command::Avail => inspect::handle_avail(&config),
         _ => {Err("Command not handled yet.".to_string())}
     };
 

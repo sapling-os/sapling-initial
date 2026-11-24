@@ -1,0 +1,15 @@
+@metadata
+name: fzf_download
+version: auto >= 0.1.0
+
+@source
+index_url: git+https://github.com/junegunn/fzf.git
+index_match: v{1}.{2}.{3}
+source_url: https://github.com/junegunn/fzf/releases/download/v{1}.{2}.{3}/fzf-{1}.{2}.{3}-linux_amd64.tar.gz
+hash: auto
+
+@build
+tar -xzf fzf-$V-linux_amd64.tar.gz
+
+@install
+install -Dm755 fzf $GRAFT_DEST/usr/local/bin/fzf

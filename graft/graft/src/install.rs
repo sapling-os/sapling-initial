@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,7 +51,36 @@ fn copy_dir(
 
         let target_path = target_root.join(&relative_path);
 
-        if file_type.is_dir() {
+        if file_type.is_symlink() {
+            let link_target = fs::read_link(&source_path)?;
+
+            if let Some(parent) = target_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+
+            ensure_target_is_replaceable(target_path.as_path())?;
+
+            let temp_path = temp_sibling(target_path.as_path());
+            let result = std::os::unix::fs::symlink(&link_target, &temp_path)
+                .and_then(|_| fs::rename(&temp_path, &target_path));
+
+            if result.is_err() {
+                let _ = fs::remove_file(&temp_path);
+            }
+            result?;
+
+            tracked.push(TrackedFile {
+                kind: FileKind::Symlink,
+                sha256: None,
+                path: relative_path,
+            });
+        } else if file_type.is_dir() {
+            if let Ok(meta) = fs::symlink_metadata(&target_path) {
+                if !meta.is_dir() {
+                    fs::remove_file(&target_path)?;
+                }
+            }
+
             let existed = target_path.exists();
             fs::create_dir_all(&target_path)?;
 
@@ -72,7 +103,16 @@ fn copy_dir(
                 fs::create_dir_all(parent)?;
             }
 
-            fs::copy(&source_path, &target_path)?;
+            ensure_target_is_replaceable(target_path.as_path())?;
+
+            let temp_path = temp_sibling(target_path.as_path());
+            let result = fs::copy(&source_path, &temp_path)
+                .and_then(|_| fs::rename(&temp_path, &target_path));
+
+            if result.is_err() {
+                let _ = fs::remove_file(&temp_path);
+            }
+            result?;
 
             tracked.push(TrackedFile {
                 kind: FileKind::Regular,
@@ -83,4 +123,20 @@ fn copy_dir(
     }
 
     Ok(tracked)
+}
+
+fn ensure_target_is_replaceable(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("destination '{}' is a directory", path.display()),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn temp_sibling(target: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    target.with_file_name(format!(".graft-tmp-{}-{}", std::process::id(), n))
 }

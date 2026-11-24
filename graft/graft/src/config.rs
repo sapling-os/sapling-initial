@@ -32,6 +32,36 @@ struct FileConfig {
     no_deps: Option<bool>,
 }
 
+
+#[derive(Debug, Clone, Copy)]
+pub struct AvailWeights {
+    pub direct_dependents: f64,
+    pub transitive_dependents: f64,
+    pub metadata_description: f64,
+    pub metadata_website: f64,
+    pub metadata_license: f64,
+    pub recency: f64,
+    pub dependency_count: f64,
+    pub arch_mismatch: f64,
+    pub lib_name: f64,
+}
+
+impl Default for AvailWeights {
+    fn default() -> Self {
+        Self {
+            direct_dependents: 10.0,
+            transitive_dependents: 2.0,
+            metadata_description: 1.0,
+            metadata_website: 0.5,
+            metadata_license: 0.5,
+            recency: 3.0,
+            dependency_count: 0.0,
+            arch_mismatch: -100.0,
+            lib_name: -25.0,
+        }
+    }
+}
+
 pub fn load(cli: args::Config) -> Result<RuntimeConfig, String> {
     load_from(Path::new(DEFAULT_CONFIG_PATH), cli)
 }
