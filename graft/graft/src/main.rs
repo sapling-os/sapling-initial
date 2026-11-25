@@ -2,6 +2,7 @@ use crate::args::{Command, QueryKind};
 
 mod args;
 mod config;
+mod ui;
 
 mod scion;
 
@@ -43,6 +44,8 @@ fn main() {
         }
     };
 
+    ui::init(config.verbose, config.quiet);
+
     let result = match config.command {
         Command::Query(_) => query::handle_query(&config),
         Command::Build{ .. } => build::handle_build_and_install_all_targets(&config, false, false),
@@ -55,6 +58,6 @@ fn main() {
 
     match result {
         Ok(()) => {},
-        Err(msg) => println!("Command failed with error: {}", msg)
+        Err(msg) => ui::error(msg)
     };
 }

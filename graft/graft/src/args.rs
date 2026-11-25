@@ -10,7 +10,8 @@ pub struct Config {
     pub command: Command,
     pub root: Option<PathBuf>,
     pub scion_directory: Option<PathBuf>,
-    pub verbose: bool
+    pub verbose: bool,
+    pub quiet: bool
 }
 
 #[derive(Debug)]
@@ -53,6 +54,7 @@ pub fn parse() -> Result<Config, String> {
     let mut targets: Vec<String> = Vec::new();
     let mut scion_directory: Option<PathBuf> = None; 
     let mut verbose: bool = false;
+    let mut quiet: bool = false;
     let mut end_of_flags = false;
 
     while let Some(arg) = args.next() {
@@ -78,6 +80,7 @@ pub fn parse() -> Result<Config, String> {
             "-v" | "--verbose" => {
                 verbose = true;
             }
+            "-q" | "--quiet" => quiet = true,
             "-f" | "--force" => force = true,
             "--no-deps" => no_deps = true,
             "--graft-directory" | "-gd" => {
@@ -161,7 +164,8 @@ pub fn parse() -> Result<Config, String> {
         no_deps,
         command,
         scion_directory,
-        verbose
+        verbose,
+        quiet
     })
 }
 
@@ -234,6 +238,7 @@ GLOBAL OPTIONS:
     -r,  --root <DIR>       Operate on an alternate root (default: /)
     -f,  --force            Overwrite conflicting files, ignore reverse deps, and allow installation without bubblewrap
     -gd, --graft-directory  Look for graft files in set directory. Defaults to location in /etc/graft.toml
+    -q,  --quiet            Suppress build command stdout and stderr
          --no-deps          Skip dependency resolution
     -h,  --help             Print help information
     -he, --help-examples    Print help information with examples.
@@ -314,8 +319,8 @@ fn run_completion(words: &[String]) {
     if current.starts_with('-') {
         let flags = [
             "--root", "--force", "--graft-directory", "--no-deps",
-            "--verbose", "--files", "--owns", "--help", "--version",
-            "-r", "-f", "-gd", "-v", "-l", "-o", "-h", "-V",
+            "--verbose", "--quiet", "--files", "--owns", "--help", "--version",
+            "-r", "-f", "-gd", "-v", "-q", "-l", "-o", "-h", "-V",
         ];
         for flag in flags {
             if flag.starts_with(current) {

@@ -21,4 +21,3 @@ FEATURES
 - [ ] add aditional information about the state of the package manager, source download status, etc.
 - [ ] supress non-error output of build commands unless verbose option enabled
 - [ ] add tab complete for available packages to CLI.
-

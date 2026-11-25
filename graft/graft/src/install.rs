@@ -16,7 +16,7 @@ pub fn install_package(
     package_dest: &PathBuf,
     pkg: &InstalledPackage,
     db: &mut Database
-) -> Result<(), String> {
+) -> Result<usize, String> {
 
     fs::create_dir_all(target_root).map_err(|_| format!("Couldn't create directories utilized by package located at {:?}", target_root))?;
    
@@ -26,8 +26,9 @@ pub fn install_package(
         .map_err(|e| format!("Couldn't read tracked directories: {}", e))?;
 
     let files = copy_dir(package_dest.as_path(), target_root.as_path(), package_dest.as_path(), &graft_dirs).map_err(|_| format!("Failed to copy dependency contents located at path {:?}", target_root))?;
+    let file_count = files.len();
     db.commit_install(pkg, &files).map_err(|e| format!("Failed to record package '{}': {}", pkg.name, e))?;
-    Ok(())
+    Ok(file_count)
 }   
 
 

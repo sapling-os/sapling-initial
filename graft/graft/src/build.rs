@@ -4,14 +4,25 @@ use crate::pkg_fetch::{fetch_sources, resolve_package_version, FetchOptions, Ver
 use crate::scion::{PackageVersion, ScionFile, SemanticVersion};
 use crate::config::RuntimeConfig;
 use crate::db::{Database, InstalledPackage, InstallReason};
+use crate::ui;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::ffi::OsStr;
-use std::process::Command as ProcessCommand;
+use std::process::{Command as ProcessCommand, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 const FILE_EXTENSION: &str = "graft";
 const VERSION_PREFIX: &str = "V";
+
+#[derive(Default)]
+struct BuildStats {
+    built: usize,
+    rebuilt: usize,
+    installed: usize,
+    skipped: usize,
+}
 
 pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps: bool, install_pkgs: bool) -> Result<(), String> {
     let targets: &Vec<String> = match &config.command {
@@ -22,42 +33,78 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
 
     let mut version_provider = crate::pkg_fetch::NetworkVersionProvider::default();
     let mut db = crate::db::Database::open(config.root.as_path(), config.db_directory.as_path());
-    
+    let overall_start = Instant::now();
+    let mut stats = BuildStats::default();
+
     for target in targets {
-        println!("Building {}:", target);
-        if db.is_installed(&target) && !config.force { continue }
+        if db.is_installed(&target) && !config.force {
+            ui::step(format!(
+                "Skipping {target} (already installed; use --force to rebuild)"
+            ));
+            stats.skipped += 1;
+            continue;
+        }
 
         let target_scion_file: ScionFile = get_scion_file_from_name(config, target)?;
 
         let (deps_to_build, post_build_rebuilds) = if config.no_deps {
             (Vec::new(), Vec::new())
         } else {
-            crate::deps::resolve(config, &target_scion_file, &db, &mut version_provider)?
+            ui::step(format!("Resolving dependencies for {target}"));
+            let resolved =
+                crate::deps::resolve(config, &target_scion_file, &db, &mut version_provider)?;
+            let dependency_count: usize = resolved.0.iter().map(Vec::len).sum();
+
+            if dependency_count == 0 {
+                ui::substep("no dependencies to build");
+            } else {
+                ui::substep(format!(
+                    "{dependency_count} dependencies across {} stages",
+                    resolved.0.len()
+                ));
+            }
+
+            resolved
         };
 
         if deps_to_build.len() > 0 {
             if !install_deps {return Err(format!("Package {} requires dependencies that aren't installed, and --no-deps is not enabled.", target))}
         }
-        
-        build_and_install_dependencies(config, &mut db, &mut version_provider, &deps_to_build, "Building")?;
 
-        println!("\nBuilding Package {}",target);
-        let (src_dir, output_dir) = construct_temp_env(config, &target)?; 
+        build_and_install_dependencies(
+            config,
+            &mut db,
+            &mut version_provider,
+            &deps_to_build,
+            "Building",
+            &mut stats,
+        )?;
 
         let semantic_version = resolve_package_version(&target, &target_scion_file, &mut version_provider)?;
+        ui::step(format!("Building {target} {semantic_version}"));
+        let (src_dir, output_dir) = construct_temp_env(config, &target)?;
+
         let _sources = fetch_sources(&target_scion_file, &semantic_version, config.root.as_path(), src_dir.as_path(), &FetchOptions::default())?;
 
         let v_env = version_env(&semantic_version, VERSION_PREFIX);
 
         let installed_target = installed_package_from_scion(
             &target_scion_file,
-            semantic_version,
+            semantic_version.clone(),
             InstallReason::Explicit,
         );
+        let build_start = Instant::now();
         build_scion_pkg(target_scion_file, &mut db, src_dir, output_dir.clone(), config, &v_env)?;
+        ui::success(format!(
+            "Built {target} {semantic_version} in {}",
+            ui::fmt_duration(build_start.elapsed())
+        ));
+        stats.built += 1;
+
         if install_pkgs {
-            println!("\nInstalling Package {}",target);
-            crate::install::install_package(&config.root, &output_dir, &installed_target, &mut db)
+            ui::step(format!("Installing {target} {semantic_version}"));
+            let install_start = Instant::now();
+            let file_count = crate::install::install_package(&config.root, &output_dir, &installed_target, &mut db)
                 .map_err(|e| {
                     format!(
                         "Failed to install '{}' from '{}': {}",
@@ -66,12 +113,36 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
                         e
                     )
                 })?;
-            build_and_install_dependencies(config, &mut db, &mut version_provider, &post_build_rebuilds, "Rebuilding")?;
+            ui::success(format!(
+                "Installed {target} ({file_count} files) in {}",
+                ui::fmt_duration(install_start.elapsed())
+            ));
+            stats.installed += 1;
+            build_and_install_dependencies(
+                config,
+                &mut db,
+                &mut version_provider,
+                &post_build_rebuilds,
+                "Rebuilding",
+                &mut stats,
+            )?;
         } else if post_build_rebuilds.len() > 0 {
-            println!("WARNING: Couldn't rebuild depenencies - package {target} wasn't installed");
+            ui::warn(format!(
+                "Couldn't rebuild dependencies - package {target} wasn't installed"
+            ));
         }
 
     }
+
+    ui::step(format!(
+        "Finished: {} built, {} rebuilt, {} target(s) installed, {} skipped in {}",
+        stats.built,
+        stats.rebuilt,
+        stats.installed,
+        stats.skipped,
+        ui::fmt_duration(overall_start.elapsed())
+    ));
+
     Ok(())
 }
 
@@ -82,12 +153,27 @@ fn build_and_install_dependencies(
     version_provider: &mut dyn VersionProvider,
     build_layers: &crate::deps::BuildLayers,
     action: &str,
+    stats: &mut BuildStats,
 ) -> Result<(), String> {
+    let stage_count = build_layers.len();
+
     for (i, build_stage) in build_layers.iter().enumerate() {
-        if config.verbose { println!("Building Dependencies Stage {}", (i+1)) }
-        
-        for (j, dep) in build_stage.iter().enumerate() {
-            if config.verbose { println!("\t{}: {} Dependency {}", (j+1), action, dep.name) }
+        ui::step(format!(
+            "{action} dependencies (stage {}/{}, {} packages)",
+            i + 1,
+            stage_count,
+            build_stage.len()
+        ));
+
+        for dep in build_stage {
+            let dep_label = match &dep.version {
+                PackageVersion::Exact(version) => format!("{} {}", dep.name, version),
+                _ => dep.name.clone(),
+            };
+
+            ui::step(format!("{action} {dep_label}"));
+            let dependency_start = Instant::now();
+
             let dep_scion_file = get_scion_file_from_name(config, &dep.name)?;
             let (dep_prereqs, dep_post_comp_rebuilds) = crate::deps::resolve(config, &dep_scion_file, db, version_provider)?;
             if dep_prereqs.len() != 0 { return Err(format!("Dependency {} has prerequisites that weren't built:\n{:?}", dep.name, dep_prereqs))}
@@ -108,8 +194,8 @@ fn build_and_install_dependencies(
             );
             
             build_scion_pkg(dep_scion_file, db, src_dir, output_dir.clone(), config, &v_env)?;
-            println!("  Installing Dependency {}.", dep.name);
-            crate::install::install_package(&config.root, &output_dir, &installed, db).map_err(|e|
+            ui::detail(format!("Installing dependency {}", dep.name));
+            let file_count = crate::install::install_package(&config.root, &output_dir, &installed, db).map_err(|e|
                     format!(
                         "Failed to install dependency '{}' from '{}' while {}: {}",
                         dep.name,
@@ -117,7 +203,23 @@ fn build_and_install_dependencies(
                         action.to_lowercase(),
                         e
                     )
-                )?
+                )?;
+
+            let completed = if action == "Rebuilding" {
+                "Rebuilt"
+            } else {
+                "Built"
+            };
+            ui::success(format!(
+                "{completed} {dep_label} ({file_count} files, {})",
+                ui::fmt_duration(dependency_start.elapsed())
+            ));
+
+            if action == "Rebuilding" {
+                stats.rebuilt += 1;
+            } else {
+                stats.built += 1;
+            }
         } 
     }
     Ok(())
@@ -258,14 +360,16 @@ pub fn build_scion_pkg(
     let script = command_script(&pkgfile, config.verbose);
     let pkg_name = &pkgfile.metadata.name;
     
+    ui::flush();
+
     if bubblewrap_available() {
-        run_with_bubblewrap(pkg_name, &package_dir, &script, version_vars)?;
+        run_with_bubblewrap(pkg_name, &package_dir, &script, version_vars, config.verbose, config.quiet)?;
     } else if config.force {
-        eprintln!(
-            "WARNING: bubblewrap ('bwrap') was not found; running build commands for '{}' without a sandbox because --force is set. Absolute paths such as /dest target the host filesystem.",
+        ui::warn(format!(
+            "bubblewrap ('bwrap') was not found; running build commands for '{}' without a sandbox because --force is set. Absolute paths such as /dest target the host filesystem.",
             pkg_name
-        );
-        run_without_bubblewrap(pkg_name, &src_dir, &output_dir, &script, version_vars)?;
+        ));
+        run_without_bubblewrap(pkg_name, &src_dir, &output_dir, &script, version_vars, config.verbose, config.quiet)?;
     } else {
         return Err(format!(
             "bubblewrap ('bwrap') was not found; refusing to run unsandboxed build commands for '{}'. Re-run with --force to override.",
@@ -305,7 +409,9 @@ fn run_with_bubblewrap(
     pkg_name: &str,
     package_dir: &Path,
     script: &str,
-    version_vars: &[(String, String)]
+    version_vars: &[(String, String)],
+    verbose: bool,
+    quiet: bool,
 ) -> Result<(), String> {
     let mut command = ProcessCommand::new("bwrap");
 
@@ -362,11 +468,15 @@ fn run_with_bubblewrap(
         .arg("/src")
         .arg("/bin/sh")
         .arg("-c")
-        .arg(script);
+        .arg(script)
+        .stdout(if verbose { Stdio::inherit() } else { Stdio::null() })
+        .stderr(if verbose || !quiet { Stdio::inherit() } else { Stdio::null() });
 
-    let status = command
-        .status()
-        .map_err(|e| format!("failed to run bubblewrap for '{}': {}", pkg_name, e))?;
+    let status = run_process_with_spinner(
+        &mut command,
+        &format!("Running build script for {pkg_name}"),
+    )
+    .map_err(|e| format!("failed to run bubblewrap for '{}': {}", pkg_name, e))?;
 
     if status.success() {
         Ok(())
@@ -383,9 +493,12 @@ fn run_without_bubblewrap(
     src_dir: &Path,
     output_dir: &Path,
     script: &str,
-    version_vars: &[(String, String)]
+    version_vars: &[(String, String)],
+    verbose: bool,
+    quiet: bool,
 ) -> Result<(), String> {
-    let status = ProcessCommand::new("/bin/sh")
+    let mut command = ProcessCommand::new("/bin/sh");
+    command
         .arg("-c")
         .arg(script)
         .current_dir(src_dir)
@@ -393,8 +506,14 @@ fn run_without_bubblewrap(
         .env("TMPDIR", "/tmp")
         .env("TAR_OPTIONS", "--no-same-owner")
         .envs(version_vars.iter().map(|(key, value)| (key, value)))
-        .status()
-        .map_err(|e| format!("failed to run build commands for '{}': {}", pkg_name, e))?;
+        .stdout(if verbose { Stdio::inherit() } else { Stdio::null() })
+        .stderr(if verbose || !quiet { Stdio::inherit() } else { Stdio::null() });
+
+    let status = run_process_with_spinner(
+        &mut command,
+        &format!("Running build script for {pkg_name}"),
+    )
+    .map_err(|e| format!("failed to run build commands for '{}': {}", pkg_name, e))?;
 
     if status.success() {
         Ok(())
@@ -403,6 +522,40 @@ fn run_without_bubblewrap(
             "build commands for '{}' failed with {}",
             pkg_name, status
         ))
+    }
+}
+
+fn run_process_with_spinner(
+    command: &mut ProcessCommand,
+    label: &str,
+) -> io::Result<ExitStatus> {
+    let mut spinner = ui::Spinner::new(label);
+
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            spinner.abort();
+            return Err(error);
+        }
+    };
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                spinner.finish();
+                return Ok(status);
+            }
+            Ok(None) => {
+                spinner.tick();
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => {
+                spinner.abort();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        }
     }
 }
 
@@ -426,4 +579,49 @@ fn version_env(version: &SemanticVersion, prefix: &str) -> Vec<(String, String)>
     }
 
     vars
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scion::PackageMetadata;
+    use std::collections::HashMap;
+
+    fn test_scion(name: &str) -> ScionFile {
+        ScionFile {
+            metadata: PackageMetadata {
+                name: name.to_string(),
+                description: None,
+                website: None,
+                license: None,
+                version: PackageVersion::Any,
+            },
+            deps: Vec::new(),
+            make_deps: Vec::new(),
+            bootstrap_deps: HashMap::new(),
+            sources: Vec::new(),
+            prep_cmds: vec!["echo prepare".to_string()],
+            build_cmds: vec!["make".to_string()],
+            install_cmds: vec!["make install".to_string()],
+        }
+    }
+
+    #[test]
+    fn script_runs_all_commands_in_one_shell() {
+        let script = command_script(&test_scion("foo"), false);
+
+        assert!(script.starts_with("set -e\n"));
+        assert!(!script.contains("set -x"));
+        assert!(script.contains("echo prepare"));
+        assert!(script.contains("make\n"));
+        assert!(script.contains("make install"));
+    }
+
+    #[test]
+    fn verbose_script_enables_tracing() {
+        let script = command_script(&test_scion("foo"), true);
+
+        assert!(script.contains("set -x\n"));
+        assert!(script.contains("echo prepare"));
+    }
 }

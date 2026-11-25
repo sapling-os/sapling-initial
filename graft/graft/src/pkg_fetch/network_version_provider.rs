@@ -3,6 +3,7 @@ use std::process::Command;
 
 use crate::pkg_fetch::VersionProvider;
 use crate::scion::{GitRef, SemanticVersion, Source, SourceScheme, SourceUri};
+use crate::ui;
 
 #[derive(Default)]
 pub struct NetworkVersionProvider {
@@ -22,8 +23,11 @@ impl VersionProvider for NetworkVersionProvider {
         sources: &[Source],
     ) -> Result<Vec<SemanticVersion>, String> {
         if let Some(cached) = self.cache.get(package) {
+            ui::detail(format!("Using cached version list for '{package}'"));
             return Ok(cached.clone());
         }
+
+        ui::detail(format!("Resolving versions for '{package}'"));
 
         let mut found = BTreeSet::new();
         let mut errors = Vec::new();
@@ -49,6 +53,12 @@ impl VersionProvider for NetworkVersionProvider {
 
         let mut versions: Vec<SemanticVersion> = found.into_iter().collect();
         versions.sort();
+
+        ui::detail(format!(
+            "Found {} candidate version{} for '{package}'",
+            versions.len(),
+            if versions.len() == 1 { "" } else { "s" }
+        ));
 
         self.cache.insert(package.to_string(), versions.clone());
         Ok(versions)

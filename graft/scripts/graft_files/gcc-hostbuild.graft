@@ -58,11 +58,7 @@ cd build
     --disable-libstdcxx           \
     --enable-languages=c,c++
 
-make -j$(nproc) || {
-    echo "=== libgcc/config.log ==="
-    grep -A 35 "checking for suffix of object files" x86_64-lfs-linux-gnu/libgcc/config.log
-    exit 1
-}
+make -j$(nproc)
 
 @install
 make DESTDIR=$GRAFT_DEST install

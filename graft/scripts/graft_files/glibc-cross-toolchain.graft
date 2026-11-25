@@ -1,6 +1,6 @@
 @metadata
 name: glibc-cross-toolchain
-description: glibc
+description: The C Standard Library for Linux
 website: https://www.gnu.org/software/libc/
 version: 2.44
 license: GPL-3.0

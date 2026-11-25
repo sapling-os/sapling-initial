@@ -15,6 +15,7 @@ pub struct RuntimeConfig {
     pub force: bool,
     pub no_deps: bool,
     pub verbose: bool,
+    pub quiet: bool,
     pub command: Command,
     pub root: PathBuf,
     pub scion_directory: PathBuf,
@@ -78,6 +79,7 @@ pub fn load_from(path: &Path, cli: args::Config) -> Result<RuntimeConfig, String
         no_deps: cli.no_deps || file_cfg.no_deps.unwrap_or(false),
         command: cli.command,
         verbose: cli.verbose,
+        quiet: cli.quiet,
         root: cli
             .root
             .or(file_cfg.root)

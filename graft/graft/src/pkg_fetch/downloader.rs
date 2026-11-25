@@ -1,10 +1,14 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::pkg_fetch::VersionProvider;
+use crate::ui;
 use crate::scion::{Checksum, GitRef, HashAlgorithm, PackageVersion, ScionFile, SemanticVersion, Source, SourceScheme};
 
 #[derive(Debug, Clone)]
@@ -57,6 +61,15 @@ pub fn fetch_sources(
     })?;
 
     let mut fetched = Vec::with_capacity(pkg.sources.len());
+
+    if !pkg.sources.is_empty() {
+        ui::detail(format!(
+            "Fetching {} source{} for {}",
+            pkg.sources.len(),
+            if pkg.sources.len() == 1 { "" } else { "s" },
+            pkg.metadata.name
+        ));
+    }
 
     for (index, source) in pkg.sources.iter().enumerate() {
         fetched.push(fetch_source(
@@ -150,8 +163,14 @@ fn fetch_source(
                     )
                 })?;
             let filename = sanitize_filename(filename)?;
-            let (path, computed_hash) =
-                copy_local_file(index, &source_path, &filename, source, destination, options)?;
+            let (path, computed_hash) = copy_local_file(
+                index,
+                &source_path,
+                &filename,
+                source,
+                destination,
+                options,
+            )?;
 
             Ok(FetchedSource {
                 index,
@@ -231,6 +250,7 @@ fn fetch_http_file(
     if final_path.is_file() {
         if let Some(checksum) = source.hash.as_ref() {
             if let Ok(hash) = verify_file_checksum(final_path.as_path(), Some(checksum), options) {
+                ui::substep(format!("Using cached {filename}"));
                 return Ok((final_path, hash));
             }
         }
@@ -239,9 +259,26 @@ fn fetch_http_file(
     let temp_path = temp_path(destination, "download", index);
     let _ = fs::remove_file(&temp_path);
 
-    if let Err(error) = download_url_to_file(url, temp_path.as_path(), options) {
+    let total = if ui::live_progress_enabled() {
+        remote_content_length(url, options)
+    } else {
+        None
+    };
+    let mut progress = ui::Progress::new(format!("Downloading {filename}"), total);
+
+    if let Err(error) = download_url_to_file(url, temp_path.as_path(), options, &mut progress) {
+        progress.abort();
         let _ = fs::remove_file(&temp_path);
         return Err(error);
+    }
+
+    let bytes = fs::metadata(&temp_path)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    progress.finish(bytes);
+
+    if source.hash.is_some() && options.verify_hashes {
+        ui::detail(format!("Verifying checksum for {filename}"));
     }
 
     let computed_hash = match verify_file_checksum(temp_path.as_path(), source.hash.as_ref(), options) {
@@ -294,10 +331,14 @@ fn copy_local_file(
     if final_path.is_file() {
         if let Some(checksum) = source.hash.as_ref() {
             if let Ok(hash) = verify_file_checksum(final_path.as_path(), Some(checksum), options) {
+                ui::substep(format!("Using cached {filename}"));
                 return Ok((final_path, hash));
             }
         }
     }
+
+    let started = Instant::now();
+    ui::substep(format!("Copying {filename}"));
 
     let temp_path = temp_path(destination, "local", index);
     let _ = fs::remove_file(&temp_path);
@@ -338,6 +379,11 @@ fn copy_local_file(
         )
     })?;
 
+    ui::success(format!(
+        "Copied {filename} in {}",
+        ui::fmt_duration(started.elapsed())
+    ));
+
     Ok((final_path, computed_hash))
 }
 
@@ -369,8 +415,12 @@ fn clone_git(
     let final_path = destination.join(dir_name);
 
     if final_path.exists() {
+        ui::substep(format!("Using cached {dir_name}"));
         return Ok(final_path);
     }
+
+    let started = Instant::now();
+    ui::substep(format!("Cloning {url}"));
 
     let temp_path = temp_path(destination, "git", index);
 
@@ -459,6 +509,11 @@ fn clone_git(
             error
         )
     })?;
+
+    ui::success(format!(
+        "Cloned {dir_name} in {}",
+        ui::fmt_duration(started.elapsed())
+    ));
 
     Ok(final_path)
 }
@@ -568,32 +623,117 @@ fn download_url_to_file(
     url: &str,
     path: &Path,
     options: &FetchOptions,
+    progress: &mut ui::Progress,
 ) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(format!("unsupported download URL '{}'", url));
     }
 
-    run_command(
-        "curl",
-        &[
-            OsString::from("-fsSL"),
-            OsString::from("--proto"),
-            OsString::from("=http,https"),
-            OsString::from("--proto-redir"),
-            OsString::from("=http,https"),
-            OsString::from("--connect-timeout"),
-            OsString::from("30"),
-            OsString::from("--max-time"),
-            OsString::from(options.timeout_secs.to_string()),
-            OsString::from("-o"),
-            path.as_os_str().to_os_string(),
-            OsString::from("--"),
-            OsString::from(url),
-        ],
-        &[],
-    )?;
+    let mut command = Command::new("curl");
+    command
+        .arg("-fsSL")
+        .arg("--proto")
+        .arg("=http,https")
+        .arg("--proto-redir")
+        .arg("=http,https")
+        .arg("--connect-timeout")
+        .arg("30")
+        .arg("--max-time")
+        .arg(options.timeout_secs.to_string())
+        .arg("-o")
+        .arg(path)
+        .arg("--")
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
 
-    Ok(())
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to run 'curl': {}", error))?;
+
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "failed to capture curl stderr".to_string())?;
+
+    let reader = thread::spawn(move || {
+        let mut buffer = String::new();
+        let _ = stderr.read_to_string(&mut buffer);
+        buffer
+    });
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let detail = reader.join().unwrap_or_default();
+
+                if status.success() {
+                    if let Ok(metadata) = fs::metadata(path) {
+                        progress.update(metadata.len());
+                    }
+                    return Ok(());
+                }
+
+                return Err(format!(
+                    "'curl' exited with {}: {}",
+                    status,
+                    detail.trim()
+                ));
+            }
+            Ok(None) => {
+                if let Ok(metadata) = fs::metadata(path) {
+                    progress.update(metadata.len());
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(format!("failed to wait for 'curl': {}", error));
+            }
+        }
+    }
+}
+
+fn remote_content_length(url: &str, options: &FetchOptions) -> Option<u64> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return None;
+    }
+
+    let max_time = options.timeout_secs.min(30).to_string();
+    let output = Command::new("curl")
+        .args([
+            "-fsSIL",
+            "--proto",
+            "=http,https",
+            "--proto-redir",
+            "=http,https",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            max_time.as_str(),
+            "--",
+            url,
+        ])
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let headers = String::from_utf8_lossy(&output.stdout);
+
+    headers.lines().rev().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            value.trim().parse().ok()
+        } else {
+            None
+        }
+    })
 }
 
 fn fetch_http_text(url: &str, options: &FetchOptions) -> Result<String, String> {
