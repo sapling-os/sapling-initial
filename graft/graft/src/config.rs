@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::args::{self, Command};
 
-pub const DEFAULT_CONFIG_PATH: &str = "etc/graft.toml";
+pub const DEFAULT_CONFIG_PATH: &str = "/etc/graft.toml";
 pub const DEFAULT_ROOT: &str = "/";
 pub const DEFAULT_SCION_DIR: &str = "/var/cache/graft/";
 pub const DEFAULT_DB_DIR: &str = "/var/cache/graft/db/";

@@ -9,15 +9,21 @@ TOP PRIORITIES (SECURITY & CORRECTNESS)
 - [ ] validate package names to avoid overwriting important directories, etc
 - [ ] exit with non-zero error code when failure occurs.
 - [ ] install.rs silently overwrites other package's files without removing them from the database or noting conflict
-- [ ] symlink handling during installation
+- [X] symlink handling during installation
 - [ ] atomic install, rollback, db lock
 - [ ] actually record file hashes
-- [ ] add $TARGET tripple environment variable to builds set by configuration with CLI and toml config
+- [ ] Config is loaded from CWD-relative 
+- [ ] Failures leave the system partially modified.
+- [ ] host environment variables all accesible in sandbox
 
 FEATURES
-- [/] Add `avail` command to list defined packages that aren't currently installed
-- [!] Implement sync, upgrades all packages not at their latest version.
+- [X] Add `avail` command to list defined packages that aren't currently installed
+- [ ] Implement sync, upgrades all packages not at their latest version.
 - [ ] specify version numeber in install command
 - [ ] add aditional information about the state of the package manager, source download status, etc.
-- [ ] supress non-error output of build commands unless verbose option enabled
-- [ ] add tab complete for available packages to CLI.
+- [X] supress non-error output of build commands unless verbose option enabled
+- [X] add tab complete for available packages to CLI.
+- [ ] add $TARGET tripple environment variable to builds set by configuration with CLI and toml config
+
+OTHER
+- [ ] Fix documentation examples assuming sources auto-extract
