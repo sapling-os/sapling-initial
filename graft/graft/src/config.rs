@@ -31,6 +31,7 @@ struct FileConfig {
     pkg_cache_directory: Option<PathBuf>,
     force: Option<bool>,
     no_deps: Option<bool>,
+    quiet: Option<bool>,
 }
 
 
@@ -77,9 +78,9 @@ pub fn load_from(path: &Path, cli: args::Config) -> Result<RuntimeConfig, String
     Ok(RuntimeConfig {
         force: cli.force || file_cfg.force.unwrap_or(false),
         no_deps: cli.no_deps || file_cfg.no_deps.unwrap_or(false),
+        quiet: cli.quiet || file_cfg.quiet.unwrap_or(false),
         command: cli.command,
         verbose: cli.verbose,
-        quiet: cli.quiet,
         root: cli
             .root
             .or(file_cfg.root)
@@ -89,7 +90,7 @@ pub fn load_from(path: &Path, cli: args::Config) -> Result<RuntimeConfig, String
             .or(file_cfg.scion_directory)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_SCION_DIR)),
         db_directory: file_cfg.db_directory.unwrap_or_else(|| PathBuf::from(DEFAULT_DB_DIR)),
-        pkg_cache_directory: file_cfg.pkg_cache_directory.unwrap_or_else(|| PathBuf::from(DEFAULT_PACKAGE_CACHE_DIR))
+        pkg_cache_directory: file_cfg.pkg_cache_directory.unwrap_or_else(|| PathBuf::from(DEFAULT_PACKAGE_CACHE_DIR)),
     })
 }
 
@@ -150,6 +151,11 @@ fn parse_toml(input: &str, path: &Path) -> Result<FileConfig, String> {
                 let b = parse_bool(val)
                     .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
                 cfg.force = Some(b);
+            }
+            (None | Some("defaults"), "quiet") => {
+                let b = parse_bool(val)
+                    .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
+                cfg.quiet = Some(b);
             }
             (Some(sec), k) => {
                 return Err(format!(

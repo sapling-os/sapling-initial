@@ -298,7 +298,7 @@ collect_elf_deps() {
 HOST_TOOLS=(
     bash sh ls cat cp mv rm mkdir rmdir ln chmod chown stat uname date file
     readlink realpath find xargs grep egrep fgrep sed awk gawk sort uniq cut tr tee
-    head tail wc id env expr printf test "[" pwd echo true false touch
+    head tail wc id env expr printf test "[" pwd echo true false touch tmux
     sleep mktemp dirname basename dd od comm join paste split nproc whoami
     cc gcc g++ c++ cpp as ld ld.bfd ar ranlib nm strip objcopy objdump pod2man
     readelf strings size make ldconfig diff cmp patch file m4 bison flex strace

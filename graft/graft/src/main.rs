@@ -3,6 +3,7 @@ use crate::args::{Command, QueryKind};
 mod args;
 mod config;
 mod ui;
+mod lock;
 
 mod scion;
 
@@ -43,9 +44,11 @@ fn main() {
             std::process::exit(1);
         }
     };
-
+    
     ui::init(config.verbose, config.quiet);
-
+    
+    let lock = crate::lock::RunLock::claim();
+    
     let result = match config.command {
         Command::Query(_) => query::handle_query(&config),
         Command::Build{ .. } => build::handle_build_and_install_all_targets(&config, false, false),
@@ -60,4 +63,5 @@ fn main() {
         Ok(()) => {},
         Err(msg) => ui::error(msg)
     };
+
 }
