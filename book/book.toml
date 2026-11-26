@@ -1,4 +1,11 @@
 [book]
 title = "Sapling Documentation"
-authors = ["Nyla Tock"]
+authors = ["Nyla Tock", "Davis Amaral"]
 language = "en"
+
+[output.html]
+no-section-label = false
+additional-css = ["theme/custom.css"]
+
+[build]
+build-dir = "sapling-docs"

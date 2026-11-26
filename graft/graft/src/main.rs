@@ -61,7 +61,7 @@ fn main() {
 
     match result {
         Ok(()) => {},
-        Err(msg) => ui::error(msg)
-    };
+        Err(msg) => {ui::error(msg); std::process::exit(1)}
+    }
 
 }

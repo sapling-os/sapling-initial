@@ -1,0 +1,157 @@
+/* remove all chapter numberings in sidebar */
+.sidebar .chapter li.chapter-item strong[aria-hidden="true"],
+.sidebar .chapter li.chapter-item a > strong {
+    display: none !important;
+}
+
+@font-face {
+    font-family: 'VictorMono';
+    src: url('../fonts/VictorMonoNerdFontMono-Regular.ttf') format('truetype');
+    font-weight: 400;
+    font-style: normal;
+}
+
+:root {
+    --default-font: 'VictorMono', sans-serif !important;
+    --mono-font: 'VictorMono', monospace !important;
+}
+
+body, html {
+    font-family: var(--default-font) !important;
+}
+
+code, pre, .hljs {
+    font-family: var(--mono-font) !important;
+    font-variant-ligatures: contextual;
+    font-feature-settings: "calt" 1;
+}
+
+:root {
+    --bg0: #2b2c2a;
+    --bg1: #383a37;
+    --bg2: #464844;
+
+    --fg0: #f3f5e8;
+    --fg1: #e1e6d2;
+    --gray: #8a9483;
+
+    --green: #8cb389;
+    --olive: #a3b386;
+    --aqua: #7eb89f;
+    --yellow: #e5c06b;
+    --orange: #e38c52;
+    --red: #de6f68;
+    --blue: #7ca8b0;
+
+    --bg: var(--bg0);
+    --fg: var(--fg1);
+
+    --sidebar-bg: var(--bg1);
+    --sidebar-fg: var(--fg1);
+    --sidebar-active: var(--green);
+    --sidebar-spacer: var(--gray);
+
+    --link-reverse: var(--aqua);
+    --inline-code-color: var(--olive);
+}
+
+.content main a { color: var(--aqua); }
+.content main a:visited { color: var(--aqua); }
+h1, h2, h3, h4, h5 { color: var(--yellow); }
+
+.sidebar .active { color: var(--yellow) !important; }
+
+.light {
+    --bg0_h: #f5f7ed;
+    --bg0: #edf1e1;
+    --bg1: #dfe5d0;
+    --bg2: #cfd7be;
+    
+    --fg0: #242923;
+    --fg1: #343b32;
+    --gray: #747e6e;
+
+    --green: #486346;
+    --olive: #546145;
+    --sage: #6a8d68;
+    --aqua: #7eb89f;
+    --yellow: #946b14;
+    --orange: #a8481b;
+    --red: #942929;
+    --blue: #1d5563;
+
+    --bg: var(--bg0_h);
+    --fg: var(--fg1);
+
+    --sidebar-bg: var(--bg1);
+    --sidebar-fg: var(--fg1);
+    --sidebar-active: var(--green);
+    --sidebar-spacer: var(--gray);
+
+    --link-reverse: var(--blue);
+    --inline-code-color: var(--olive);
+}
+
+.light h1, .light h2, .light h3, .light h4 { color: var(--fg0); border-bottom-color: var(--bg1); }
+.light .content main a { color: var(--blue); }
+.light .content main a:visited { color: var(--blue); }
+.light .sidebar .active { color: var(--orange) !important; }
+
+/* Markdown Table Formatting */
+
+.content main table {
+    border-collapse: collapse;
+    width: 100%;
+    margin: 1.5rem 0;
+    border: 2px solid var(--bg2);
+}
+
+.content main table thead th {
+    background-color: var(--bg2);
+    color: var(--yellow);
+    font-weight: 600;
+    text-align: left;
+    padding: 0.75rem 1rem;
+    border: 2px solid var(--gray);
+}
+
+.content main table td {
+    padding: 0.65rem 1rem;
+    border: 2px solid var(--bg2);
+    color: var(--fg1);
+}
+
+.content main table tbody tr:nth-child(odd) {
+    background-color: transparent;
+}
+
+.content main table tbody tr:nth-child(even) {
+    background-color: rgba(255, 255, 255, 0.03);
+}
+
+.content main table tbody tr:hover {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.light .content main table {
+    border-color: var(--bg2);
+}
+
+.light .content main table thead th {
+    background-color: var(--bg1);
+    color: var(--fg0);
+    border-color: var(--gray);
+}
+
+.light .content main table td {
+    border-color: var(--bg2);
+    color: var(--fg1);
+}
+
+.light .content main table tbody tr:nth-child(even) {
+    background-color: rgba(0, 0, 0, 0.03);
+}
+
+.light .content main table tbody tr:hover {
+    background-color: rgba(0, 0, 0, 0.06);
+}

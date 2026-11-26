@@ -3,16 +3,16 @@
 TODO:
 
 TOP PRIORITIES (SECURITY & CORRECTNESS)
-- [ ] package manager runtime lock so only one instance can be running at a time
+- [X] package manager runtime lock so only one instance can be running at a time
 - [ ] actually do .graft.lock thing
 - [ ] actually do something with gpg keys
-- [ ] validate package names to avoid overwriting important directories, etc
-- [ ] exit with non-zero error code when failure occurs.
+- [ ] validate package contents to avoid overwriting important directories, etc
+- [X] exit with non-zero error code when failure occurs.
 - [ ] install.rs silently overwrites other package's files without removing them from the database or noting conflict
 - [X] symlink handling during installation
 - [ ] atomic install, rollback, db lock
 - [ ] actually record file hashes
-- [ ] Config is loaded from CWD-relative 
+- [X] Config is loaded from CWD-relative (I'm not sure why i wrote this but I think it's not actually an issue)
 - [ ] Failures leave the system partially modified.
 - [ ] host environment variables all accesible in sandbox
 
@@ -27,3 +27,4 @@ FEATURES
 
 OTHER
 - [ ] Fix documentation examples assuming sources auto-extract
+

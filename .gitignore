@@ -8,8 +8,8 @@ install/linux-2.4.26
 install/nyacc-1.00.2
 install/tccboot
 install/tinycc
-.vm/
 target/
 graft-*.tar.gz
 
-
+#mdbook output directory
+sapling-docs/
