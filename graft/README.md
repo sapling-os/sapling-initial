@@ -24,6 +24,7 @@ FEATURES
 - [X] supress non-error output of build commands unless verbose option enabled
 - [X] add tab complete for available packages to CLI.
 - [ ] add $TARGET tripple environment variable to builds set by configuration with CLI and toml config
+- [ ] merge query, inspect, and avail commands into just one, with sub commands (since query already has sub commands).
 
 OTHER
 - [ ] Fix documentation examples assuming sources auto-extract

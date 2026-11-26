@@ -69,8 +69,8 @@ h1, h2, h3, h4, h5 { color: var(--yellow); }
     
     --fg0: #242923;
     --fg1: #343b32;
-    --gray: #747e6e;
 
+    --gray: #747e6e;
     --green: #486346;
     --olive: #546145;
     --sage: #6a8d68;
@@ -87,7 +87,6 @@ h1, h2, h3, h4, h5 { color: var(--yellow); }
     --sidebar-fg: var(--fg1);
     --sidebar-active: var(--green);
     --sidebar-spacer: var(--gray);
-
     --link-reverse: var(--blue);
     --inline-code-color: var(--olive);
 }
@@ -154,4 +153,208 @@ h1, h2, h3, h4, h5 { color: var(--yellow); }
 
 .light .content main table tbody tr:hover {
     background-color: rgba(0, 0, 0, 0.06);
+}
+
+/* Markdown Blockquote Formatting */
+
+.content main blockquote {
+    margin: 1.5rem 0;
+    padding: 0.75rem 1.25rem;
+    background-color: rgba(255, 255, 255, 0.03);
+    border: 2px solid var(--bg2);
+    border-left: 4px solid var(--yellow);
+    color: var(--fg1);
+}
+
+.content main blockquote p {
+    margin: 0.5rem 0;
+}
+
+.content main blockquote p:first-child {
+    margin-top: 0;
+}
+
+.content main blockquote p:last-child {
+    margin-bottom: 0;
+}
+
+.content main blockquote blockquote {
+    margin: 0.75rem 0 0 0;
+    border-left-color: var(--gray);
+    background-color: rgba(255, 255, 255, 0.02);
+}
+
+/* Light Theme Overrides */
+
+.light .content main blockquote {
+    background-color: rgba(0, 0, 0, 0.03);
+    border-color: var(--bg2);
+    border-left-color: var(--fg0);
+    color: var(--fg1);
+}
+
+.light .content main blockquote blockquote {
+    border-left-color: var(--gray);
+    background-color: rgba(0, 0, 0, 0.02);
+}
+
+/* Markdown Code Block & Inline Code Formatting */
+
+.content main pre {
+    margin: 1.5rem 0;
+    border: 2px solid var(--bg2);
+    border-left: 3px solid var(--yellow);
+    background-color: rgba(255, 255, 255, 0.03);
+}
+
+.content main pre > code {
+    display: block;
+    padding: 0.85rem 1rem;
+    overflow-x: auto;
+    color: var(--fg1);
+    background-color: transparent;
+}
+
+/* Inline `code` */
+.content main :not(pre) > code {
+    padding: 0.15rem 0.4rem;
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid var(--bg2);
+    color: var(--green);
+}
+
+/* Optional: Style mdBook's hover copy/play buttons to match */
+.content main pre > .buttons button {
+    color: var(--gray);
+}
+
+.content main pre > .buttons button:hover {
+    color: var(--yellow);
+}
+
+/* Light Theme Overrides */
+
+.light .content main pre {
+    border-color: var(--bg2);
+    border-left-color: var(--fg0);
+    background-color: rgba(0, 0, 0, 0.03);
+}
+
+.light .content main pre > code {
+    color: var(--fg1);
+}
+
+.light .content main :not(pre) > code {
+    background-color: rgba(0, 0, 0, 0.05);
+    border-color: var(--bg2);
+    color: var(--fg0);
+}
+
+.light .content main pre > .buttons button:hover {
+    color: var(--fg0);
+}
+
+/* Code Block Copy / Play / Hide Buttons */
+
+.content main pre > .buttons {
+    top: 0.45rem;
+    right: 0.45rem;
+}
+
+.content main pre > .buttons button {
+    background-color: var(--bg2);
+    border: 1px solid var(--gray);
+    color: var(--fg1);
+    padding: 0.45rem 0.45rem;
+    border-radius: 0; /* Keeps sharp edges matching your tables/blocks */
+}
+
+.content main pre > .buttons button:hover,
+.content main pre > .buttons button:focus {
+    background-color: var(--bg2);
+    border-color: var(--yellow);
+    color: var(--yellow);
+}
+
+/* Light Theme Code Buttons */
+.light .content main pre > .buttons button {
+    background-color: var(--bg1);
+    border-color: var(--gray);
+    color: var(--fg0);
+}
+
+.light .content main pre > .buttons button:hover,
+.light .content main pre > .buttons button:focus {
+    background-color: var(--bg2);
+    border-color: var(--fg0);
+    color: var(--fg0);
+}
+
+/* Theme Select Dropdown Menu (#theme-list) */
+
+#theme-list.theme-popup {
+    background-color: var(--bg1);
+    border: 2px solid var(--bg2);
+    border-top: 3px solid var(--yellow);
+    border-radius: 0;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+    padding: 0;
+}
+
+#theme-list.theme-popup .theme {
+    color: var(--fg1);
+    padding: 0.45rem 1rem;
+    border-bottom: 1px solid var(--bg2);
+    text-align: left;
+    width: 100%;
+    background: transparent;
+}
+
+#theme-list.theme-popup li:last-child .theme {
+    border-bottom: none;
+}
+
+#theme-list.theme-popup .theme:hover,
+#theme-list.theme-popup .theme:focus {
+    background-color: rgba(255, 255, 255, 0.06);
+    color: var(--yellow);
+}
+
+#theme-list.theme-popup .theme-selected {
+    color: var(--yellow);
+    font-weight: 600;
+}
+
+
+.light #theme-list.theme-popup {
+    background-color: var(--bg1);
+    border-color: var(--bg2);
+    border-top-color: var(--fg0);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+.light #theme-list.theme-popup .theme {
+    color: var(--fg1);
+    border-bottom-color: var(--bg2);
+}
+
+.light #theme-list.theme-popup .theme:hover,
+.light #theme-list.theme-popup .theme:focus {
+    background-color: rgba(0, 0, 0, 0.06);
+    color: var(--fg0);
+}
+
+.light #theme-list.theme-popup .theme-selected {
+    color: var(--fg0);
+    font-weight: 600;
+}
+
+.content main pre code.language-graft .hljs-section {
+    color: var(--yellow);
+    font-weight: 700;
+}
+
+.light .content main pre code.language-graft .hljs-section {
+    color: var(--fg0);
+    font-weight: 700;
 }

@@ -8,6 +8,8 @@ license: GPL-3.0
 @deps
 linux-api-headers
 binutils-hostbuild
+
+@makedeps
 gcc-hostbuild
 
 @source

@@ -235,14 +235,15 @@ QUERY OPTIONS:
     -o, --owns <PATH>     Find which package owns <PATH>
 
 GLOBAL OPTIONS:
-    -r,  --root <DIR>       Operate on an alternate root (default: /)
-    -f,  --force            Overwrite conflicting files, ignore reverse deps, and allow installation without bubblewrap
-    -gd, --graft-directory  Look for graft files in set directory. Defaults to location in /etc/graft.toml
-    -q,  --quiet            Suppress build command stdout and stderr
-         --no-deps          Skip dependency resolution
-    -h,  --help             Print help information
-    -he, --help-examples    Print help information with examples.
-    -V,  --version          Print version information
+    -r,  --root <DIR>          Operate on an alternate root (default: /)
+    -f,  --force               Overwrite conflicting files, ignore reverse deps, and allow installation without bubblewrap
+    -gd, --graft-directory     Look for graft files in set directory. Defaults to location in /etc/graft.toml
+    -q,  --quiet               Suppress build command stdout and stderr
+         --no-deps             Skip dependency resolution
+    -h,  --help                Print help information
+    -he, --help-examples       Print help information with examples.
+         --completions <shell> Echo the shell script for the requisite shell to provide graft tab complete.
+    -V,  --version             Print version information
 
 {}
     ",

@@ -6,6 +6,8 @@ language = "en"
 [output.html]
 no-section-label = false
 additional-css = ["theme/custom.css"]
+additional-js  = ["theme/graft.js"]
+
 
 [build]
 build-dir = "sapling-docs"
