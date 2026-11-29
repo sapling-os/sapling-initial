@@ -48,7 +48,8 @@ pub fn handle_remove(config: &RuntimeConfig) -> Result<(), String> {
         println!("Removed {}.", target);
     }
 
-    let orphans = db.orphaned_dependencies()
+    let orphans = db
+        .orphaned_dependencies()
         .map_err(|e| format!("Couldn't find orphaned dependencies: {}", e))?;
 
     for orphan in orphans {

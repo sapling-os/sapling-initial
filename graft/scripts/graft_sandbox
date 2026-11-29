@@ -148,7 +148,7 @@ include /etc/ld.so.conf.d/*.conf
 EOF
 
 cat << 'EOF' > "$ROOTFS_DIR/etc/graft.toml"
-scion_directory = "/var/cache/graft/"
+graft_directory = "/var/cache/graft/"
 
 [defaults]
 no_deps = false

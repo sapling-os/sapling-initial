@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 
+use crate::graft::{GitRef, SemanticVersion, Source, SourceScheme, SourceUri};
 use crate::pkg_fetch::VersionProvider;
-use crate::scion::{GitRef, SemanticVersion, Source, SourceScheme, SourceUri};
 use crate::ui;
 
 #[derive(Default)]
@@ -103,10 +103,7 @@ fn versions_from_source(source: &Source) -> Result<Option<Vec<SemanticVersion>>,
     }
 }
 
-fn index_versions(
-    index: &SourceUri,
-    patterns: &[String],
-) -> Result<Vec<SemanticVersion>, String> {
+fn index_versions(index: &SourceUri, patterns: &[String]) -> Result<Vec<SemanticVersion>, String> {
     match index.scheme {
         SourceScheme::Http => http_index_versions(&index.url, patterns),
         SourceScheme::Git => git_tag_versions(&index.url, patterns),
@@ -114,10 +111,7 @@ fn index_versions(
     }
 }
 
-fn http_index_versions(
-    url: &str,
-    patterns: &[String],
-) -> Result<Vec<SemanticVersion>, String> {
+fn http_index_versions(url: &str, patterns: &[String]) -> Result<Vec<SemanticVersion>, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(format!("unsupported HTTP index URL '{}'", url));
     }
@@ -150,10 +144,7 @@ fn http_index_versions(
     Ok(versions.into_iter().collect())
 }
 
-fn git_tag_versions(
-    url: &str,
-    patterns: &[String],
-) -> Result<Vec<SemanticVersion>, String> {
+fn git_tag_versions(url: &str, patterns: &[String]) -> Result<Vec<SemanticVersion>, String> {
     let output = run_capture_with_env(
         "git",
         &["ls-remote", "--tags", "--refs", url],
@@ -214,9 +205,8 @@ fn listing_candidates(body: &str) -> BTreeSet<String> {
     }
 
     for token in body.split_whitespace() {
-        let token = token.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']')
-        });
+        let token = token
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']'));
 
         if let Some(candidate) = normalize_candidate(token) {
             candidates.insert(candidate);
@@ -372,13 +362,7 @@ fn match_tokens(
         Token::Literal(expected) => {
             text_index < text.len()
                 && text[text_index] == *expected
-                && match_tokens(
-                    tokens,
-                    text,
-                    token_index + 1,
-                    text_index + 1,
-                    captures,
-                )
+                && match_tokens(tokens, text, token_index + 1, text_index + 1, captures)
         }
         Token::Star => {
             for next_index in text_index..=text.len() {

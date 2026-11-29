@@ -1,12 +1,12 @@
-use std::fmt;
-use std::fmt::Display;
-use std::str::FromStr;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::fmt;
+use std::fmt::Display;
 use std::hash::{Hash, Hasher};
+use std::str::FromStr;
 
 #[derive(Debug, Clone)]
-pub struct ScionFile {
+pub struct GraftFile {
     pub metadata: PackageMetadata,
     pub deps: Vec<Dependency>,
     pub make_deps: Vec<Dependency>,
@@ -29,11 +29,11 @@ pub struct PackageMetadata {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Source {
     pub index_url: Option<SourceUri>,
-    pub index_match: Vec<String>,     // e.g., ["hello-{1}.{2}.tar.gz", "hello-{1}.{2}.{3}.tar.gz"]
+    pub index_match: Vec<String>, // e.g., ["hello-{1}.{2}.tar.gz", "hello-{1}.{2}.{3}.tar.gz"]
     pub source_url: SourceUri,
     pub source_match: Option<String>, // optional filename template when source_url is a directory
     pub gpg: Option<String>,          // GPG key fingerprint or key URL
-    pub hash: Option<Checksum>,       // None when source_url is git+ (pinned by commit hash in lockfile)
+    pub hash: Option<Checksum>, // None when source_url is git+ (pinned by commit hash in lockfile)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -48,7 +48,7 @@ pub enum SourceScheme {
     Http,  // http:// or https:// (download + extract archive)
     Git,   // git+http:// or git+https:// (clone repository)
     File,  // file+http:// or file+https:// (download raw file without extracting)
-    Local, // local file/patch bundled alongside the .scion file
+    Local, // local file/patch bundled alongside the .graft file
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -79,7 +79,7 @@ pub enum HashAlgorithm {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PackageVersion {
-    Auto(Box<PackageVersion>), // wraps Any or Bounded; resolves to Exact in .scion.lock
+    Auto(Box<PackageVersion>), // wraps Any or Bounded; resolves to Exact in .graft.lock
     Any,
     Exact(SemanticVersion),
     Bounded {
@@ -336,7 +336,11 @@ pub fn merge_dependencies(deps: Vec<Dependency>) -> Result<Vec<Dependency>, Stri
             match existing.clone().merge(dep.version.clone()) {
                 Ok(combined) => merged[idx].version = combined,
                 Err(()) => {
-                    return Err(format!("Merge error on {}:\n\tExisting constraints: {:?}\n\tNew constraints: {:?}", dep.name, existing, dep.version).to_string());
+                    return Err(format!(
+                        "Merge error on {}:\n\tExisting constraints: {:?}\n\tNew constraints: {:?}",
+                        dep.name, existing, dep.version
+                    )
+                    .to_string());
                 }
             }
         } else {
@@ -352,21 +356,21 @@ pub fn merge_dependencies(deps: Vec<Dependency>) -> Result<Vec<Dependency>, Stri
 // Public Entry Points
 // ---------------------------------------------------------------------------
 
-impl ScionFile {
+impl GraftFile {
     pub fn parse(input: impl AsRef<str>) -> Result<Self, ParseError> {
-        parse_scion(input.as_ref())
+        parse_graft(input.as_ref())
     }
 }
 
-impl FromStr for ScionFile {
+impl FromStr for GraftFile {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        parse_scion(s)
+        parse_graft(s)
     }
 }
 
-pub fn parse_scion(input: &str) -> Result<ScionFile, ParseError> {
+pub fn parse_graft(input: &str) -> Result<GraftFile, ParseError> {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Section {
         Metadata,
@@ -430,7 +434,10 @@ pub fn parse_scion(input: &str) -> Result<ScionFile, ParseError> {
             current_section = Some(match tag {
                 "metadata" => {
                     if has_metadata {
-                        return Err(ParseError::at_line(line_num, "duplicate `@metadata` section"));
+                        return Err(ParseError::at_line(
+                            line_num,
+                            "duplicate `@metadata` section",
+                        ));
                     }
                     has_metadata = true;
                     Section::Metadata
@@ -455,10 +462,7 @@ pub fn parse_scion(input: &str) -> Result<ScionFile, ParseError> {
             continue;
         }
 
-        if in_command_section
-            && stripped.is_empty()
-            && !matches!(line, ";;" | ";&" | ";;&")
-        {
+        if in_command_section && stripped.is_empty() && !matches!(line, ";;" | ";&" | ";;&") {
             continue;
         }
 
@@ -544,9 +548,8 @@ pub fn parse_scion(input: &str) -> Result<ScionFile, ParseError> {
         return Err(ParseError::general("missing required `@metadata` section"));
     }
 
-    let pkg_name = name.ok_or_else(|| {
-        ParseError::general("missing required `name` field in `@metadata`")
-    })?;
+    let pkg_name =
+        name.ok_or_else(|| ParseError::general("missing required `name` field in `@metadata`"))?;
 
     if !has_version_line {
         return Err(ParseError::general(
@@ -578,7 +581,7 @@ pub fn parse_scion(input: &str) -> Result<ScionFile, ParseError> {
         );
     }
 
-    Ok(ScionFile {
+    Ok(GraftFile {
         metadata: PackageMetadata {
             name: pkg_name,
             description,
@@ -622,9 +625,9 @@ fn strip_comment(line: &str) -> &str {
 }
 
 fn split_kv(line: &str, line_num: usize) -> Result<(&str, &str), ParseError> {
-    let (k, v) = line
-        .split_once(':')
-        .ok_or_else(|| ParseError::at_line(line_num, format!("expected `key: value`, got `{}`", line)))?;
+    let (k, v) = line.split_once(':').ok_or_else(|| {
+        ParseError::at_line(line_num, format!("expected `key: value`, got `{}`", line))
+    })?;
     Ok((k.trim(), v.trim()))
 }
 
@@ -668,9 +671,9 @@ fn add_bootstrap_line(
         )
     })?;
 
-    let (target_raw, boot_raw) = rest.split_once(']').ok_or_else(|| {
-        ParseError::at_line(line_num, "unclosed `[` in bootstrap dependency")
-    })?;
+    let (target_raw, boot_raw) = rest
+        .split_once(']')
+        .ok_or_else(|| ParseError::at_line(line_num, "unclosed `[` in bootstrap dependency"))?;
 
     let target_dep = parse_single_dependency(target_raw.trim(), line_num)?;
     let (boot_name, boot_constraint) = split_dep_spec(boot_raw.trim(), line_num)?;
@@ -707,7 +710,10 @@ fn add_bootstrap_line(
     Ok(())
 }
 
-pub(crate) fn parse_single_dependency(spec: &str, line_num: usize) -> Result<Dependency, ParseError> {
+pub(crate) fn parse_single_dependency(
+    spec: &str,
+    line_num: usize,
+) -> Result<Dependency, ParseError> {
     let (name, constraint_opt) = split_dep_spec(spec, line_num)?;
     let mut builder = VersionSpecBuilder::default();
     if let Some(constraint) = constraint_opt {
@@ -728,7 +734,10 @@ pub(crate) fn parse_single_dependency(spec: &str, line_num: usize) -> Result<Dep
 fn split_dep_spec(spec: &str, line_num: usize) -> Result<(&str, Option<&str>), ParseError> {
     let spec = spec.trim();
     if spec.is_empty() {
-        return Err(ParseError::at_line(line_num, "empty dependency specification"));
+        return Err(ParseError::at_line(
+            line_num,
+            "empty dependency specification",
+        ));
     }
 
     // Look for the first version comparison operator (`>=`, `<=`, `!=`, `==`, `>`, `<`, `=`).
@@ -783,7 +792,7 @@ fn finalize_dependencies(
     }
     match merge_dependencies(out) {
         Ok(deps) => Ok(deps),
-        Err(s) => Err(ParseError::general(s))
+        Err(s) => Err(ParseError::general(s)),
     }
 }
 
@@ -1029,7 +1038,10 @@ impl SourceBuilder {
             }
             "source_url" => {
                 if self.source_url.is_some() {
-                    return Err(ParseError::at_line(line_num, "duplicate `source_url` field"));
+                    return Err(ParseError::at_line(
+                        line_num,
+                        "duplicate `source_url` field",
+                    ));
                 }
                 self.source_url = Some(parse_source_uri(val, line_num)?);
             }
@@ -1187,7 +1199,10 @@ fn parse_source_uri(raw: &str, line_num: usize) -> Result<SourceUri, ParseError>
         if !(rest.starts_with("http://") || rest.starts_with("https://")) {
             return Err(ParseError::at_line(
                 line_num,
-                format!("`file+` URI must wrap `http://` or `https://`, got `{}`", raw),
+                format!(
+                    "`file+` URI must wrap `http://` or `https://`, got `{}`",
+                    raw
+                ),
             ));
         }
         (SourceScheme::File, rest)
@@ -1210,7 +1225,10 @@ fn parse_source_uri(raw: &str, line_num: usize) -> Result<SourceUri, ParseError>
     if scheme == SourceScheme::Git {
         if let Some((base_url, fragment)) = remainder.split_once('#') {
             if base_url.is_empty() {
-                return Err(ParseError::at_line(line_num, "missing repository URL before `#`"));
+                return Err(ParseError::at_line(
+                    line_num,
+                    "missing repository URL before `#`",
+                ));
             }
             let git_ref = if let Some(tag) = fragment.strip_prefix("tag=") {
                 if tag.is_empty() {
@@ -1296,7 +1314,7 @@ pkgconf
 index_url: git+https://git.savannah.gnu.org/git/example.git
 index_match: release-{1}_{2}_{3}
 source_url: https://mirror.example.org/releases/example-{1}.{2}.{3}.tar.gz
-hash: auto ; resolved and pinned into .scion.lock
+hash: auto ; resolved and pinned into .graft.lock
 hash_algorithm: sha512 ; optional, defaults to sha256
 
 @prepare
@@ -1310,23 +1328,23 @@ make -j"$(nproc)"
 make DESTDIR="$GRAFT_DEST" install
 "#;
 
-        let scion: ScionFile = input.parse().expect("example 1 should parse");
+        let graft: GraftFile = input.parse().expect("example 1 should parse");
 
         assert_eq!(
-            scion.metadata.name,
+            graft.metadata.name,
             "example package that can have spaces in the name"
         );
         assert_eq!(
-            scion.metadata.description.as_deref(),
+            graft.metadata.description.as_deref(),
             Some("it's my cool little package")
         );
         assert_eq!(
-            scion.metadata.website.as_deref(),
+            graft.metadata.website.as_deref(),
             Some("https://package.dev/this_cool_thing")
         );
-        assert_eq!(scion.metadata.license.as_deref(), Some("GPL-2.0-only"));
+        assert_eq!(graft.metadata.license.as_deref(), Some("GPL-2.0-only"));
         assert_eq!(
-            scion.metadata.version,
+            graft.metadata.version,
             PackageVersion::Auto(Box::new(PackageVersion::Bounded {
                 lower_bound: Some((SemanticVersion::new(vec![3, 0]), true)),
                 upper_bound: Some((SemanticVersion::new(vec![4, 0]), false)),
@@ -1335,7 +1353,7 @@ make DESTDIR="$GRAFT_DEST" install
         );
 
         assert_eq!(
-            scion.deps,
+            graft.deps,
             vec![
                 Dependency {
                     name: "package2".to_string(),
@@ -1353,7 +1371,7 @@ make DESTDIR="$GRAFT_DEST" install
         );
 
         assert_eq!(
-            scion.make_deps,
+            graft.make_deps,
             vec![
                 Dependency {
                     name: "compiler".to_string(),
@@ -1390,11 +1408,11 @@ make DESTDIR="$GRAFT_DEST" install
                 excluded_versions: vec![SemanticVersion::new(vec![2, 3])],
             },
         };
-        assert_eq!(scion.bootstrap_deps.len(), 1);
-        assert_eq!(scion.bootstrap_deps.get(&expected_key), Some(&expected_val));
+        assert_eq!(graft.bootstrap_deps.len(), 1);
+        assert_eq!(graft.bootstrap_deps.get(&expected_key), Some(&expected_val));
 
         assert_eq!(
-            scion.sources,
+            graft.sources,
             vec![Source {
                 index_url: Some(SourceUri {
                     scheme: SourceScheme::Git,
@@ -1416,15 +1434,18 @@ make DESTDIR="$GRAFT_DEST" install
             }]
         );
 
-        assert_eq!(scion.prep_cmds, vec!["autoreconf -fi"]);
+        assert_eq!(graft.prep_cmds, vec!["autoreconf -fi"]);
         assert_eq!(
-            scion.build_cmds,
+            graft.build_cmds,
             vec![
                 "./configure --prefix=/usr --enable-unicode --enable-affinity",
                 "make -j\"$(nproc)\"",
             ]
         );
-        assert_eq!(scion.install_cmds, vec!["make DESTDIR=\"$GRAFT_DEST\" install"]);
+        assert_eq!(
+            graft.install_cmds,
+            vec!["make DESTDIR=\"$GRAFT_DEST\" install"]
+        );
     }
 
     #[test]
@@ -1452,10 +1473,10 @@ make -j"$(nproc)"
 install -Dm755 app "$GRAFT_DEST/usr/bin/app"
 "#;
 
-        let scion = ScionFile::parse(input).expect("shell syntax should parse");
-        assert_eq!(scion.metadata.name, "shell-syntax");
+        let graft = GraftFile::parse(input).expect("shell syntax should parse");
+        assert_eq!(graft.metadata.name, "shell-syntax");
         assert_eq!(
-            scion.prep_cmds,
+            graft.prep_cmds,
             vec![
                 "if [ -x /bin/sh ]; then",
                 "echo yes",
@@ -1468,9 +1489,9 @@ install -Dm755 app "$GRAFT_DEST/usr/bin/app"
                 "echo 'a;b'",
             ]
         );
-        assert_eq!(scion.build_cmds, vec!["make -j\"$(nproc)\""]);
+        assert_eq!(graft.build_cmds, vec!["make -j\"$(nproc)\""]);
         assert_eq!(
-            scion.install_cmds,
+            graft.install_cmds,
             vec!["install -Dm755 app \"$GRAFT_DEST/usr/bin/app\""]
         );
     }
@@ -1502,10 +1523,10 @@ make -j"$(nproc)"
 make DESTDIR="$GRAFT_DEST" install
 "#;
 
-        let scion = ScionFile::parse(input).expect("example 2 should parse");
-        assert_eq!(scion.metadata.name, "hello");
+        let graft = GraftFile::parse(input).expect("example 2 should parse");
+        assert_eq!(graft.metadata.name, "hello");
         assert_eq!(
-            scion.metadata.version,
+            graft.metadata.version,
             PackageVersion::Auto(Box::new(PackageVersion::Bounded {
                 lower_bound: Some((SemanticVersion::new(vec![2, 10]), true)),
                 upper_bound: Some((SemanticVersion::new(vec![3, 0]), false)),
@@ -1513,7 +1534,7 @@ make DESTDIR="$GRAFT_DEST" install
             }))
         );
         assert_eq!(
-            scion.sources,
+            graft.sources,
             vec![Source {
                 index_url: Some(SourceUri {
                     scheme: SourceScheme::Http,
@@ -1559,10 +1580,10 @@ cargo build --release --locked
 install -Dm755 target/release/cool-tool "$GRAFT_DEST/usr/bin/cool-tool"
 "#;
 
-        let scion = ScionFile::parse(input).expect("example 3 should parse");
-        assert_eq!(scion.metadata.name, "cool-tool");
+        let graft = GraftFile::parse(input).expect("example 3 should parse");
+        assert_eq!(graft.metadata.name, "cool-tool");
         assert_eq!(
-            scion.sources,
+            graft.sources,
             vec![Source {
                 index_url: None,
                 index_match: vec!["v{1}.{2}.{3}".to_string()],
@@ -1606,13 +1627,13 @@ make PREFIX=/usr -j"$(nproc)"
 make PREFIX=/usr DESTDIR="$GRAFT_DEST" install
 "#;
 
-        let scion = ScionFile::parse(input).expect("example 4 should parse");
+        let graft = GraftFile::parse(input).expect("example 4 should parse");
         assert_eq!(
-            scion.metadata.version,
+            graft.metadata.version,
             PackageVersion::Exact(SemanticVersion::new(vec![1, 2, 4]))
         );
         assert_eq!(
-            scion.sources,
+            graft.sources,
             vec![
                 Source {
                     index_url: None,
@@ -1661,12 +1682,13 @@ name: british-pkg
 version: auto
 licence: Apache-2.0
 "#;
-        let scion = ScionFile::parse(input).expect("should accept `licence` and unordered sections");
-        assert_eq!(scion.metadata.license.as_deref(), Some("Apache-2.0"));
+        let graft =
+            GraftFile::parse(input).expect("should accept `licence` and unordered sections");
+        assert_eq!(graft.metadata.license.as_deref(), Some("Apache-2.0"));
         assert_eq!(
-            scion.metadata.version,
+            graft.metadata.version,
             PackageVersion::Auto(Box::new(PackageVersion::Any))
         );
-        assert_eq!(scion.build_cmds, vec!["make"]);
+        assert_eq!(graft.build_cmds, vec!["make"]);
     }
 }

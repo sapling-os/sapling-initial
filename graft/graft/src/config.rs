@@ -18,7 +18,7 @@ pub struct RuntimeConfig {
     pub quiet: bool,
     pub command: Command,
     pub root: PathBuf,
-    pub scion_directory: PathBuf,
+    pub graft_directory: PathBuf,
     pub db_directory: PathBuf,
     pub pkg_cache_directory: PathBuf,
 }
@@ -26,14 +26,13 @@ pub struct RuntimeConfig {
 #[derive(Debug, Default)]
 struct FileConfig {
     root: Option<PathBuf>,
-    scion_directory: Option<PathBuf>,
+    graft_directory: Option<PathBuf>,
     db_directory: Option<PathBuf>,
     pkg_cache_directory: Option<PathBuf>,
     force: Option<bool>,
     no_deps: Option<bool>,
     quiet: Option<bool>,
 }
-
 
 #[derive(Debug, Clone, Copy)]
 pub struct AvailWeights {
@@ -85,12 +84,16 @@ pub fn load_from(path: &Path, cli: args::Config) -> Result<RuntimeConfig, String
             .root
             .or(file_cfg.root)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_ROOT)),
-        scion_directory: cli
-            .scion_directory
-            .or(file_cfg.scion_directory)
+        graft_directory: cli
+            .graft_directory
+            .or(file_cfg.graft_directory)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_SCION_DIR)),
-        db_directory: file_cfg.db_directory.unwrap_or_else(|| PathBuf::from(DEFAULT_DB_DIR)),
-        pkg_cache_directory: file_cfg.pkg_cache_directory.unwrap_or_else(|| PathBuf::from(DEFAULT_PACKAGE_CACHE_DIR)),
+        db_directory: file_cfg
+            .db_directory
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_DB_DIR)),
+        pkg_cache_directory: file_cfg
+            .pkg_cache_directory
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_PACKAGE_CACHE_DIR)),
     })
 }
 
@@ -108,24 +111,33 @@ fn parse_toml(input: &str, path: &Path) -> Result<FileConfig, String> {
         if line.starts_with('[') && line.ends_with(']') {
             let name = line[1..line.len() - 1].trim();
             if name.is_empty() {
-                return Err(format!("{}:{}: empty section header", path.display(), line_num));
+                return Err(format!(
+                    "{}:{}: empty section header",
+                    path.display(),
+                    line_num
+                ));
             }
             section = Some(name.to_string());
             continue;
         }
 
         let (key, raw_val) = line.split_once('=').ok_or_else(|| {
-            format!("{}:{}: expected 'key = value', found '{}'", path.display(), line_num, line)
+            format!(
+                "{}:{}: expected 'key = value', found '{}'",
+                path.display(),
+                line_num,
+                line
+            )
         })?;
 
         let key = key.trim();
         let val = raw_val.trim();
 
         match (section.as_deref(), key) {
-            (None | Some("paths"), "scion_directory") => {
+            (None | Some("paths"), "graft_directory") => {
                 let s = parse_string(val)
                     .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
-                cfg.scion_directory = Some(PathBuf::from(s));
+                cfg.graft_directory = Some(PathBuf::from(s));
             }
             (None | Some("paths"), "db_directory") => {
                 let s = parse_string(val)
@@ -167,7 +179,12 @@ fn parse_toml(input: &str, path: &Path) -> Result<FileConfig, String> {
                 ));
             }
             (None, k) => {
-                return Err(format!("{}:{}: unknown key '{}'", path.display(), line_num, k));
+                return Err(format!(
+                    "{}:{}: unknown key '{}'",
+                    path.display(),
+                    line_num,
+                    k
+                ));
             }
         }
     }

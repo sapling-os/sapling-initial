@@ -14,7 +14,7 @@ gcc-hostbuild
 
 @source
 index_url: https://ftp.gnu.org/gnu/libc/
-index_match: glibc-{1}.{2}
+index_match: glibc-{1}.{2}.tar.xz
 source_url: https://ftpmirror.gnu.org/glibc/glibc-{1}.{2}.tar.xz
 hash: auto
 

@@ -1,4 +1,4 @@
-```scion
+```graft
 @metadata ; inline comment - @ tagged sections don't have to be in this order
 name: example package that can have spaces in the name
 description : it's my cool little package ; spaces around the colon are ignored
@@ -29,7 +29,7 @@ pkgconf
 index_url: git+https://git.savannah.gnu.org/git/example.git
 index_match: release-{1}_{2}_{3}
 source_url: https://mirror.example.org/releases/example-{1}.{2}.{3}.tar.gz
-hash: auto ; resolved and pinned into .scion.lock
+hash: auto ; resolved and pinned into .graft.lock
 hash_algorithm: sha512 ; optional, defaults to sha256
 
 @prepare
@@ -43,7 +43,7 @@ make -j"$(nproc)"
 make DESTDIR="$GRAFT_DEST" install
 ```
 
-```scion
+```graft
 @metadata
 name: hello
 description: GNU greeting utility
@@ -68,7 +68,7 @@ make -j"$(nproc)"
 make DESTDIR="$GRAFT_DEST" install
 ```
 
-```scion
+```graft
 @metadata
 name: cool-tool
 description: A terminal utility built straight from Git tags
@@ -89,7 +89,7 @@ cargo build --release --locked
 install -Dm755 target/release/cool-tool "$GRAFT_DEST/usr/bin/cool-tool"
 ```
 
-```scion
+```graft
 @metadata
 name: legacy-lib
 description: Pinned C library with an out-of-tree compiler fix

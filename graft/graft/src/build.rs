@@ -1,14 +1,14 @@
 use crate::args::Command;
 use crate::build;
-use crate::pkg_fetch::{fetch_sources, resolve_package_version, FetchOptions, VersionProvider};
-use crate::scion::{PackageVersion, ScionFile, SemanticVersion};
 use crate::config::RuntimeConfig;
-use crate::db::{Database, InstalledPackage, InstallReason};
+use crate::db::{Database, InstallReason, InstalledPackage};
+use crate::graft::{GraftFile, PackageVersion, SemanticVersion};
+use crate::pkg_fetch::{FetchOptions, VersionProvider, fetch_sources, resolve_package_version};
 use crate::ui;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::ffi::OsStr;
 use std::process::{Command as ProcessCommand, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,12 +24,19 @@ struct BuildStats {
     skipped: usize,
 }
 
-pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps: bool, install_pkgs: bool) -> Result<(), String> {
+pub fn handle_build_and_install_all_targets(
+    config: &RuntimeConfig,
+    install_deps: bool,
+    install_pkgs: bool,
+) -> Result<(), String> {
     let targets: &Vec<String> = match &config.command {
-        Command::Build{targets} => Some(targets),
-        Command::Install{targets} => Some(targets),
-        _ => None
-    }.ok_or_else(|| "`handle_build_all_targets` couldn't process command in RuntimeConfig".to_string())?;
+        Command::Build { targets } => Some(targets),
+        Command::Install { targets } => Some(targets),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        "`handle_build_all_targets` couldn't process command in RuntimeConfig".to_string()
+    })?;
 
     let mut version_provider = crate::pkg_fetch::NetworkVersionProvider::default();
     let mut db = crate::db::Database::open(config.root.as_path(), config.db_directory.as_path());
@@ -45,14 +52,14 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
             continue;
         }
 
-        let target_scion_file: ScionFile = get_scion_file_from_name(config, target)?;
+        let target_graft_file: GraftFile = get_graft_file_from_name(config, target)?;
 
         let (deps_to_build, post_build_rebuilds) = if config.no_deps {
             (Vec::new(), Vec::new())
         } else {
             ui::step(format!("Resolving dependencies for {target}"));
             let resolved =
-                crate::deps::resolve(config, &target_scion_file, &db, &mut version_provider)?;
+                crate::deps::resolve(config, &target_graft_file, &db, &mut version_provider)?;
             let dependency_count: usize = resolved.0.iter().map(Vec::len).sum();
 
             if dependency_count == 0 {
@@ -68,7 +75,12 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
         };
 
         if deps_to_build.len() > 0 {
-            if !install_deps {return Err(format!("Package {} requires dependencies that aren't installed, and --no-deps is not enabled.", target))}
+            if !install_deps {
+                return Err(format!(
+                    "Package {} requires dependencies that aren't installed, and --no-deps is not enabled.",
+                    target
+                ));
+            }
         }
 
         build_and_install_dependencies(
@@ -80,21 +92,35 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
             &mut stats,
         )?;
 
-        let semantic_version = resolve_package_version(&target, &target_scion_file, &mut version_provider)?;
+        let semantic_version =
+            resolve_package_version(&target, &target_graft_file, &mut version_provider)?;
         ui::step(format!("Building {target} {semantic_version}"));
         let (src_dir, output_dir) = construct_temp_env(config, &target)?;
 
-        let _sources = fetch_sources(&target_scion_file, &semantic_version, config.root.as_path(), src_dir.as_path(), &FetchOptions::default())?;
+        let _sources = fetch_sources(
+            &target_graft_file,
+            &semantic_version,
+            config.root.as_path(),
+            src_dir.as_path(),
+            &FetchOptions::default(),
+        )?;
 
         let v_env = version_env(&semantic_version, VERSION_PREFIX);
 
-        let installed_target = installed_package_from_scion(
-            &target_scion_file,
+        let installed_target = installed_package_from_graft(
+            &target_graft_file,
             semantic_version.clone(),
             InstallReason::Explicit,
         );
         let build_start = Instant::now();
-        build_scion_pkg(target_scion_file, &mut db, src_dir, output_dir.clone(), config, &v_env)?;
+        build_graft_pkg(
+            target_graft_file,
+            &mut db,
+            src_dir,
+            output_dir.clone(),
+            config,
+            &v_env,
+        )?;
         ui::success(format!(
             "Built {target} {semantic_version} in {}",
             ui::fmt_duration(build_start.elapsed())
@@ -104,15 +130,21 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
         if install_pkgs {
             ui::step(format!("Installing {target} {semantic_version}"));
             let install_start = Instant::now();
-            let file_count = crate::install::install_package(&config.root, &output_dir, &installed_target, &mut db)
-                .map_err(|e| {
-                    format!(
-                        "Failed to install '{}' from '{}': {}",
-                        target,
-                        output_dir.display(),
-                        e
-                    )
-                })?;
+            let file_count = crate::install::install_package(
+                &config.root,
+                &output_dir,
+                &installed_target,
+                &mut db,
+                config.force,
+            )
+            .map_err(|e| {
+                format!(
+                    "Failed to install '{}' from '{}': {}",
+                    target,
+                    output_dir.display(),
+                    e
+                )
+            })?;
             ui::success(format!(
                 "Installed {target} ({file_count} files) in {}",
                 ui::fmt_duration(install_start.elapsed())
@@ -131,7 +163,6 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
                 "Couldn't rebuild dependencies - package {target} wasn't installed"
             ));
         }
-
     }
 
     ui::step(format!(
@@ -145,7 +176,6 @@ pub fn handle_build_and_install_all_targets(config: &RuntimeConfig, install_deps
 
     Ok(())
 }
-
 
 fn build_and_install_dependencies(
     config: &RuntimeConfig,
@@ -174,36 +204,70 @@ fn build_and_install_dependencies(
             ui::step(format!("{action} {dep_label}"));
             let dependency_start = Instant::now();
 
-            let dep_scion_file = get_scion_file_from_name(config, &dep.name)?;
-            let (dep_prereqs, dep_post_comp_rebuilds) = crate::deps::resolve(config, &dep_scion_file, db, version_provider)?;
-            if dep_prereqs.len() != 0 { return Err(format!("Dependency {} has prerequisites that weren't built:\n{:?}", dep.name, dep_prereqs))}
-            
-            let (src_dir, output_dir) = construct_temp_env(config, &dep.name)?; 
-            
+            let dep_graft_file = get_graft_file_from_name(config, &dep.name)?;
+            let (dep_prereqs, dep_post_comp_rebuilds) =
+                crate::deps::resolve(config, &dep_graft_file, db, version_provider)?;
+            if dep_prereqs.len() != 0 {
+                return Err(format!(
+                    "Dependency {} has prerequisites that weren't built:\n{:?}",
+                    dep.name, dep_prereqs
+                ));
+            }
+
+            let (src_dir, output_dir) = construct_temp_env(config, &dep.name)?;
+
             let package_version = match dep.version {
-                PackageVersion::Exact(ref semantic_version) => {fetch_sources(&dep_scion_file, semantic_version, config.root.as_path(), src_dir.as_path(), &FetchOptions::default())?; semantic_version.clone()},
-                _ => { return Err(format!("Couldn't fetch source for {:?}, version found to be non-exact.", dep)) }
+                PackageVersion::Exact(ref semantic_version) => {
+                    fetch_sources(
+                        &dep_graft_file,
+                        semantic_version,
+                        config.root.as_path(),
+                        src_dir.as_path(),
+                        &FetchOptions::default(),
+                    )?;
+                    semantic_version.clone()
+                }
+                _ => {
+                    return Err(format!(
+                        "Couldn't fetch source for {:?}, version found to be non-exact.",
+                        dep
+                    ));
+                }
             };
 
             let v_env = version_env(&package_version, VERSION_PREFIX);
 
-            let installed = installed_package_from_scion(
-                &dep_scion_file,
+            let installed = installed_package_from_graft(
+                &dep_graft_file,
                 package_version.clone(),
                 InstallReason::Dependency,
             );
-            
-            build_scion_pkg(dep_scion_file, db, src_dir, output_dir.clone(), config, &v_env)?;
+
+            build_graft_pkg(
+                dep_graft_file,
+                db,
+                src_dir,
+                output_dir.clone(),
+                config,
+                &v_env,
+            )?;
             ui::detail(format!("Installing dependency {}", dep.name));
-            let file_count = crate::install::install_package(&config.root, &output_dir, &installed, db).map_err(|e|
-                    format!(
-                        "Failed to install dependency '{}' from '{}' while {}: {}",
-                        dep.name,
-                        output_dir.display(),
-                        action.to_lowercase(),
-                        e
-                    )
-                )?;
+            let file_count = crate::install::install_package(
+                &config.root,
+                &output_dir,
+                &installed,
+                db,
+                config.force,
+            )
+            .map_err(|e| {
+                format!(
+                    "Failed to install dependency '{}' from '{}' while {}: {}",
+                    dep.name,
+                    output_dir.display(),
+                    action.to_lowercase(),
+                    e
+                )
+            })?;
 
             let completed = if action == "Rebuilding" {
                 "Rebuilt"
@@ -220,43 +284,59 @@ fn build_and_install_dependencies(
             } else {
                 stats.built += 1;
             }
-        } 
+        }
     }
     Ok(())
 }
 
-pub fn get_scion_file_path_from_name(config: &RuntimeConfig, pkg: &String) -> Result<PathBuf, String> {
-    
-    let scions_path = config.root.join(config.scion_directory.clone());
+pub fn get_graft_file_path_from_name(
+    config: &RuntimeConfig,
+    pkg: &String,
+) -> Result<PathBuf, String> {
+    let grafts_path = config.root.join(config.graft_directory.clone());
     let target = format!("{}.{}", pkg, FILE_EXTENSION);
-    resolve_scion_path(scions_path.as_path(), pkg).map_err(|_| format!("Couldn't find graft file for pkg '{}'", pkg))
+    resolve_graft_path(grafts_path.as_path(), pkg)
+        .map_err(|_| format!("Couldn't find graft file for pkg '{}'", pkg))
 }
 
-pub fn get_scion_file_from_name(config: &RuntimeConfig, pkg: &String) -> Result<ScionFile, String> {
-    
-    let build_file_path: PathBuf = get_scion_file_path_from_name(config, pkg)?;
-    let scion_file_text = std::fs::read_to_string(build_file_path).map_err(|_| format!("Couldn't read graft file for pkg '{}'", pkg))?;
+pub fn get_graft_file_from_name(config: &RuntimeConfig, pkg: &String) -> Result<GraftFile, String> {
+    let build_file_path: PathBuf = get_graft_file_path_from_name(config, pkg)?;
+    let graft_file_text = std::fs::read_to_string(build_file_path)
+        .map_err(|_| format!("Couldn't read graft file for pkg '{}'", pkg))?;
 
-    Ok(crate::scion::parse_scion(&scion_file_text).map_err(|e| format!("Failed to parse graft file for pkg '{}' with error:\n{}", pkg, e))?)
+    Ok(crate::graft::parse_graft(&graft_file_text).map_err(|e| {
+        format!(
+            "Failed to parse graft file for pkg '{}' with error:\n{}",
+            pkg, e
+        )
+    })?)
 }
 
-pub fn resolve_scion_path(scions_path: &Path, pkg: &String) -> io::Result<PathBuf> {
+pub fn resolve_graft_path(grafts_path: &Path, pkg: &String) -> io::Result<PathBuf> {
     let target_name = format!("{}.{}", pkg, FILE_EXTENSION);
     let mut matches = Vec::new();
 
-    collect_matching_files(scions_path, OsStr::new(&target_name), &mut matches)?;
+    collect_matching_files(grafts_path, OsStr::new(&target_name), &mut matches)?;
 
     match matches.len() {
         0 => Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("Package '{}' not found in {}", target_name, scions_path.display()),
+            format!(
+                "Package '{}' not found in {}",
+                target_name,
+                grafts_path.display()
+            ),
         )),
         1 => Ok(matches.pop().unwrap()),
         _ => prompt_selection(matches),
     }
 }
 
-fn collect_matching_files(dir: &Path, target_name: &OsStr, results: &mut Vec<PathBuf>) -> io::Result<()> {
+fn collect_matching_files(
+    dir: &Path,
+    target_name: &OsStr,
+    results: &mut Vec<PathBuf>,
+) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -297,11 +377,17 @@ fn prompt_selection(mut options: Vec<PathBuf>) -> io::Result<PathBuf> {
             }
         }
 
-        println!("Invalid selection. Enter a number between 1 and {}.", options.len());
+        println!(
+            "Invalid selection. Enter a number between 1 and {}.",
+            options.len()
+        );
     }
 }
 
-fn construct_temp_env(config: &RuntimeConfig, pkg_name: &String) -> Result<(PathBuf, PathBuf), String> {
+fn construct_temp_env(
+    config: &RuntimeConfig,
+    pkg_name: &String,
+) -> Result<(PathBuf, PathBuf), String> {
     let package_dir = config.root.join("tmp").join(pkg_name);
 
     let src_dir = package_dir.join("src");
@@ -312,34 +398,32 @@ fn construct_temp_env(config: &RuntimeConfig, pkg_name: &String) -> Result<(Path
     fs::create_dir_all(&dest_dir).map_err(|e| format!("Failed to create dest directory: {e}"))?;
 
     Ok((src_dir, dest_dir))
-
 }
 
-fn installed_package_from_scion(
-    scion: &ScionFile,
+fn installed_package_from_graft(
+    graft: &GraftFile,
     version: SemanticVersion,
     reason: InstallReason,
 ) -> InstalledPackage {
     InstalledPackage {
-        name: scion.metadata.name.clone(),
+        name: graft.metadata.name.clone(),
         version,
-        description: scion.metadata.description.clone(),
-        website: scion.metadata.website.clone(),
-        license: scion.metadata.license.clone(),
+        description: graft.metadata.description.clone(),
+        website: graft.metadata.website.clone(),
+        license: graft.metadata.license.clone(),
         reason,
-        deps: scion.deps.clone(),
+        deps: graft.deps.clone(),
         installed_at: crate::db::now_unix(),
     }
 }
 
-
-pub fn build_scion_pkg(
-    pkgfile: ScionFile,
+pub fn build_graft_pkg(
+    pkgfile: GraftFile,
     _db: &mut Database,
     src_dir: PathBuf,
     output_dir: PathBuf,
     config: &RuntimeConfig,
-    version_vars: &[(String, String)]
+    version_vars: &[(String, String)],
 ) -> Result<(), String> {
     if pkgfile.prep_cmds.is_empty()
         && pkgfile.build_cmds.is_empty()
@@ -359,17 +443,32 @@ pub fn build_scion_pkg(
 
     let script = command_script(&pkgfile, config.verbose);
     let pkg_name = &pkgfile.metadata.name;
-    
+
     ui::flush();
 
     if bubblewrap_available() {
-        run_with_bubblewrap(pkg_name, &package_dir, &script, version_vars, config.verbose, config.quiet)?;
+        run_with_bubblewrap(
+            pkg_name,
+            &package_dir,
+            &script,
+            version_vars,
+            config.verbose,
+            config.quiet,
+        )?;
     } else if config.force {
         ui::warn(format!(
             "bubblewrap ('bwrap') was not found; running build commands for '{}' without a sandbox because --force is set. Absolute paths such as /dest target the host filesystem.",
             pkg_name
         ));
-        run_without_bubblewrap(pkg_name, &src_dir, &output_dir, &script, version_vars, config.verbose, config.quiet)?;
+        run_without_bubblewrap(
+            pkg_name,
+            &src_dir,
+            &output_dir,
+            &script,
+            version_vars,
+            config.verbose,
+            config.quiet,
+        )?;
     } else {
         return Err(format!(
             "bubblewrap ('bwrap') was not found; refusing to run unsandboxed build commands for '{}'. Re-run with --force to override.",
@@ -380,14 +479,18 @@ pub fn build_scion_pkg(
     Ok(())
 }
 
-fn command_script(pkgfile: &ScionFile, verbose: bool) -> String {
+fn command_script(pkgfile: &GraftFile, verbose: bool) -> String {
     let mut script = String::from("set -e\n");
 
     if verbose {
         script.push_str("set -x\n");
     }
 
-    for commands in [&pkgfile.prep_cmds, &pkgfile.build_cmds, &pkgfile.install_cmds] {
+    for commands in [
+        &pkgfile.prep_cmds,
+        &pkgfile.build_cmds,
+        &pkgfile.install_cmds,
+    ] {
         for command in commands {
             script.push_str(command);
             script.push('\n');
@@ -431,7 +534,7 @@ fn run_with_bubblewrap(
         .arg("/");
 
     for path in [
-        "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/host", "/nix", "/opt", "/tools"
+        "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/host", "/nix", "/opt", "/tools",
     ] {
         add_ro_bind_if_exists(&mut command, path);
     }
@@ -469,8 +572,16 @@ fn run_with_bubblewrap(
         .arg("/bin/sh")
         .arg("-c")
         .arg(script)
-        .stdout(if verbose { Stdio::inherit() } else { Stdio::null() })
-        .stderr(if verbose || !quiet { Stdio::inherit() } else { Stdio::null() });
+        .stdout(if verbose {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
+        .stderr(if verbose || !quiet {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        });
 
     let status = run_process_with_spinner(
         &mut command,
@@ -506,8 +617,16 @@ fn run_without_bubblewrap(
         .env("TMPDIR", "/tmp")
         .env("TAR_OPTIONS", "--no-same-owner")
         .envs(version_vars.iter().map(|(key, value)| (key, value)))
-        .stdout(if verbose { Stdio::inherit() } else { Stdio::null() })
-        .stderr(if verbose || !quiet { Stdio::inherit() } else { Stdio::null() });
+        .stdout(if verbose {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
+        .stderr(if verbose || !quiet {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        });
 
     let status = run_process_with_spinner(
         &mut command,
@@ -525,10 +644,7 @@ fn run_without_bubblewrap(
     }
 }
 
-fn run_process_with_spinner(
-    command: &mut ProcessCommand,
-    label: &str,
-) -> io::Result<ExitStatus> {
+fn run_process_with_spinner(command: &mut ProcessCommand, label: &str) -> io::Result<ExitStatus> {
     let mut spinner = ui::Spinner::new(label);
 
     let mut child = match command.spawn() {
@@ -566,7 +682,6 @@ fn add_ro_bind_if_exists(command: &mut ProcessCommand, dest: &str) {
         let source = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         command.arg("--ro-bind").arg(source).arg(dest);
     }
-
 }
 
 fn version_env(version: &SemanticVersion, prefix: &str) -> Vec<(String, String)> {
@@ -584,11 +699,11 @@ fn version_env(version: &SemanticVersion, prefix: &str) -> Vec<(String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scion::PackageMetadata;
+    use crate::graft::PackageMetadata;
     use std::collections::HashMap;
 
-    fn test_scion(name: &str) -> ScionFile {
-        ScionFile {
+    fn test_graft(name: &str) -> GraftFile {
+        GraftFile {
             metadata: PackageMetadata {
                 name: name.to_string(),
                 description: None,
@@ -608,7 +723,7 @@ mod tests {
 
     #[test]
     fn script_runs_all_commands_in_one_shell() {
-        let script = command_script(&test_scion("foo"), false);
+        let script = command_script(&test_graft("foo"), false);
 
         assert!(script.starts_with("set -e\n"));
         assert!(!script.contains("set -x"));
@@ -619,7 +734,7 @@ mod tests {
 
     #[test]
     fn verbose_script_enables_tracing() {
-        let script = command_script(&test_scion("foo"), true);
+        let script = command_script(&test_graft("foo"), true);
 
         assert!(script.contains("set -x\n"));
         assert!(script.contains("echo prepare"));

@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::build::get_scion_file_from_name;
+use crate::build::get_graft_file_from_name;
 use crate::config::RuntimeConfig;
 use crate::db::Database;
-use crate::scion::{Dependency, PackageVersion, ScionFile, SemanticVersion, Source};
+use crate::graft::{Dependency, GraftFile, PackageVersion, SemanticVersion, Source};
 use crate::pkg_fetch::VersionProvider;
 
 pub type BuildLayers = Vec<Vec<Dependency>>;
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
@@ -29,7 +28,7 @@ struct Mapping {
 }
 
 struct Node {
-    recipe: ScionFile,
+    recipe: GraftFile,
     constraint: PackageVersion,
     phase: Phase,
     expanded_phase: Option<Phase>,
@@ -56,7 +55,12 @@ struct Visit {
     mapped_real: bool,
 }
 
-pub fn resolve(config: &RuntimeConfig, target: &ScionFile, db: &Database, versions: &mut dyn VersionProvider) -> Result<(BuildLayers, BuildLayers), String> {
+pub fn resolve(
+    config: &RuntimeConfig,
+    target: &GraftFile,
+    db: &Database,
+    versions: &mut dyn VersionProvider,
+) -> Result<(BuildLayers, BuildLayers), String> {
     let mut active: BTreeSet<MappingKey> = BTreeSet::new();
 
     let (graph, build_set) = loop {
@@ -102,7 +106,11 @@ pub fn resolve(config: &RuntimeConfig, target: &ScionFile, db: &Database, versio
     Ok((before, after))
 }
 
-fn discover(config: &RuntimeConfig, target: &ScionFile, active: &BTreeSet<MappingKey>) -> Result<Graph, String> {
+fn discover(
+    config: &RuntimeConfig,
+    target: &GraftFile,
+    active: &BTreeSet<MappingKey>,
+) -> Result<Graph, String> {
     let mut graph = Graph::default();
     let mut queue = VecDeque::new();
 
@@ -112,7 +120,7 @@ fn discover(config: &RuntimeConfig, target: &ScionFile, active: &BTreeSet<Mappin
         let name = visit.dep.name.clone();
 
         if !graph.nodes.contains_key(&name) {
-            let recipe = get_scion_file_from_name(config, &name)?;
+            let recipe = get_graft_file_from_name(config, &name)?;
             let constraint = recipe.metadata.version.clone();
 
             graph.nodes.insert(
@@ -132,7 +140,9 @@ fn discover(config: &RuntimeConfig, target: &ScionFile, active: &BTreeSet<Mappin
         let should_expand = {
             let node = graph.nodes.get_mut(&name).unwrap();
 
-            node.constraint = std::mem::replace(&mut node.constraint, PackageVersion::Any).merge(visit.dep.version.clone()).map_err(|_| format!("conflicting version constraints for '{}'", name))?;
+            node.constraint = std::mem::replace(&mut node.constraint, PackageVersion::Any)
+                .merge(visit.dep.version.clone())
+                .map_err(|_| format!("conflicting version constraints for '{}'", name))?;
 
             if visit.phase < node.phase {
                 node.phase = visit.phase;
@@ -191,19 +201,28 @@ fn enqueue_recipe_deps(
     graph: &mut Graph,
     queue: &mut VecDeque<Visit>,
     active: &BTreeSet<MappingKey>,
-    recipe: &ScionFile,
+    recipe: &GraftFile,
     parent: Option<String>,
-    phase: Phase
+    phase: Phase,
 ) -> Result<(), String> {
     for dep in recipe.deps.iter().chain(recipe.make_deps.iter()) {
-        let mapping = recipe.bootstrap_deps.iter().find(|(target, _)| target.name == dep.name);
+        let mapping = recipe
+            .bootstrap_deps
+            .iter()
+            .find(|(target, _)| target.name == dep.name);
 
         if let Some((target_key, bootstrap)) = mapping {
             let mut real = dep.clone();
 
-            real.version = real.version.merge(target_key.version.clone()).map_err(|_| {
-                format!("conflicting version constraints for dependency '{}'", dep.name)
-            })?;
+            real.version = real
+                .version
+                .merge(target_key.version.clone())
+                .map_err(|_| {
+                    format!(
+                        "conflicting version constraints for dependency '{}'",
+                        dep.name
+                    )
+                })?;
 
             let key = MappingKey {
                 parent: parent.clone(),
@@ -253,10 +272,19 @@ fn enqueue_recipe_deps(
     Ok(())
 }
 
-fn resolve_versions(graph: &mut Graph, db: &Database, force: bool, versions: &mut dyn VersionProvider) -> Result<(), String> {
+fn resolve_versions(
+    graph: &mut Graph,
+    db: &Database,
+    force: bool,
+    versions: &mut dyn VersionProvider,
+) -> Result<(), String> {
     for (name, node) in graph.nodes.iter_mut() {
         let installed = if db.is_installed(name) {
-            Some(db.get(name).map_err(|e| format!("failed to read installed package '{}': {}", name, e))?.version)
+            Some(
+                db.get(name)
+                    .map_err(|e| format!("failed to read installed package '{}': {}", name, e))?
+                    .version,
+            )
         } else {
             None
         };
@@ -279,10 +307,7 @@ fn resolve_versions(graph: &mut Graph, db: &Database, force: bool, versions: &mu
                 match candidates.last().cloned() {
                     Some(version) => version,
                     None => exact_version(&node.constraint).ok_or_else(|| {
-                        format!(
-                            "no version of '{}' satisfies {:?}",
-                            name, node.constraint
-                        )
+                        format!("no version of '{}' satisfies {:?}", name, node.constraint)
                     })?,
                 }
             }
@@ -323,7 +348,12 @@ fn compute_build_set(graph: &Graph) -> BTreeSet<String> {
 
         if let Some(children) = graph.edges.get(&name) {
             for child in children {
-                if graph.nodes.get(child).map(|child| child.needed).unwrap_or(false) {
+                if graph
+                    .nodes
+                    .get(child)
+                    .map(|child| child.needed)
+                    .unwrap_or(false)
+                {
                     stack.push(child.clone());
                 }
             }
@@ -331,7 +361,12 @@ fn compute_build_set(graph: &Graph) -> BTreeSet<String> {
 
         if let Some(reals) = graph.triggers.get(&Some(name.clone())) {
             for real in reals {
-                if graph.nodes.get(real).map(|real| real.needed).unwrap_or(false) {
+                if graph
+                    .nodes
+                    .get(real)
+                    .map(|real| real.needed)
+                    .unwrap_or(false)
+                {
                     stack.push(real.clone());
                 }
             }
@@ -346,9 +381,14 @@ fn make_layers(
     phase: Phase,
     build_set: &BTreeSet<String>,
 ) -> Result<BuildLayers, String> {
-    let members: BTreeSet<String> = build_set.iter()
+    let members: BTreeSet<String> = build_set
+        .iter()
         .filter(|name| {
-            graph.nodes.get(*name).map(|node| node.phase == phase).unwrap_or(false)
+            graph
+                .nodes
+                .get(*name)
+                .map(|node| node.phase == phase)
+                .unwrap_or(false)
         })
         .cloned()
         .collect();
@@ -362,13 +402,20 @@ fn make_layers(
             for child in children {
                 if members.contains(child) {
                     *indegree.get_mut(parent).unwrap() += 1;
-                    dependents.entry(child.clone()).or_default().push(parent.clone());
+                    dependents
+                        .entry(child.clone())
+                        .or_default()
+                        .push(parent.clone());
                 }
             }
         }
     }
 
-    let mut ready: BTreeSet<String> = indegree.iter().filter(|(_, degree)| **degree == 0).map(|(name, _)| name.clone()).collect();
+    let mut ready: BTreeSet<String> = indegree
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(name, _)| name.clone())
+        .collect();
 
     let mut layers = Vec::new();
     let mut built = 0;
@@ -392,22 +439,35 @@ fn make_layers(
             }
         }
 
-        layers.push(layer.into_iter()
+        layers.push(
+            layer
+                .into_iter()
                 .map(|name| {
-                    let version = graph.nodes[&name].selected.clone().expect("versions are resolved before layering");
+                    let version = graph.nodes[&name]
+                        .selected
+                        .clone()
+                        .expect("versions are resolved before layering");
                     Dependency {
                         name,
                         version: PackageVersion::Exact(version),
                     }
-                }).collect(),
+                })
+                .collect(),
         );
 
         ready = next;
     }
 
     if built != members.len() {
-        let cycle: Vec<String> = members.iter().filter(|name| indegree.get(*name).copied().unwrap_or(0) > 0).cloned().collect();
-        return Err(format!("dependency cycle in {:?} phase involving {:?}", phase, cycle));
+        let cycle: Vec<String> = members
+            .iter()
+            .filter(|name| indegree.get(*name).copied().unwrap_or(0) > 0)
+            .cloned()
+            .collect();
+        return Err(format!(
+            "dependency cycle in {:?} phase involving {:?}",
+            phase, cycle
+        ));
     }
 
     Ok(layers)

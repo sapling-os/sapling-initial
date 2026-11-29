@@ -1,10 +1,10 @@
-use crate::scion::{Dependency, PackageVersion, SemanticVersion};
+use crate::graft::{Dependency, PackageVersion, SemanticVersion};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallReason {
@@ -37,6 +37,22 @@ pub struct TrackedFile {
     pub sha256: Option<String>,
     pub path: PathBuf,
 }
+impl TrackedFile {
+    fn serialize_file_line(&self) -> String {
+        let kind_char = match self.kind {
+            FileKind::Regular => 'F',
+            FileKind::Directory => 'D',
+            FileKind::Symlink => 'L',
+        };
+
+        let hash_col = self.sha256.as_deref().unwrap_or("-");
+        let escaped_path = escape_str(&self.path.to_string_lossy());
+
+        format!("{}\t{}\t{}", kind_char, hash_col, escaped_path)
+    }
+}
+
+
 
 #[derive(Debug)]
 pub enum DbError {
@@ -98,6 +114,10 @@ impl Database {
         }
         let content = fs::read_to_string(&manifest_path)?;
         parse_manifest(name, &content)
+    }
+
+    pub fn tmp_dir(&self) -> &Path {
+        self.tmp_dir.as_path()
     }
 
     pub fn list_all(&self) -> Result<Vec<InstalledPackage>, DbError> {
@@ -192,52 +212,104 @@ impl Database {
         &self,
         pkg: &InstalledPackage,
         files: &[TrackedFile],
+        txn_dir: &Path,
     ) -> Result<(), DbError> {
-        fs::create_dir_all(&self.installed_dir)?;
-        fs::create_dir_all(&self.tmp_dir)?;
+        create_dir_all_durable(self.installed_dir.as_path())?;
+        create_dir_all_durable(self.tmp_dir.as_path())?;
+        create_dir_all_durable(txn_dir)?;
 
-        let pid = std::process::id();
-        let stage_dir = self.tmp_dir.join(format!(".stage-{}-{}", pkg.name, pid));
+        let stage_dir = txn_dir.join("db-stage");
+        let backup_dir = txn_dir.join("db-backup");
+        let marker = txn_dir.join("commit-started");
+
         if stage_dir.exists() {
             fs::remove_dir_all(&stage_dir)?;
         }
-        fs::create_dir_all(&stage_dir)?;
+        if backup_dir.exists() {
+            fs::remove_dir_all(&backup_dir)?;
+        }
 
-        let manifest_text = serialize_manifest(pkg);
-        fs::write(stage_dir.join("manifest"), manifest_text)?;
+        create_dir_all_durable(stage_dir.as_path())?;
+
+        write_file_durable(
+            stage_dir.join("manifest").as_path(),
+            serialize_manifest(pkg).as_bytes(),
+        )?;
 
         let mut files_writer = BufWriter::new(File::create(stage_dir.join("files"))?);
         for f in files {
-            let kind_char = match f.kind {
-                FileKind::Regular => 'F',
-                FileKind::Directory => 'D',
-                FileKind::Symlink => 'L',
-            };
-            let hash_col = f.sha256.as_deref().unwrap_or("-");
-            let escaped_path = escape_str(&f.path.to_string_lossy());
-            writeln!(files_writer, "{}\t{}\t{}", kind_char, hash_col, escaped_path)?;
+            writeln!(files_writer, "{}", f.serialize_file_line())?;
         }
         files_writer.flush()?;
+        files_writer.get_ref().sync_all()?;
+        drop(files_writer);
 
+        sync_dir(stage_dir.as_path())?;
+
+        write_file_durable(marker.as_path(), b"")?;
+        sync_dir(txn_dir)?;
+
+        let result = self.commit_renames(pkg, stage_dir.as_path(), backup_dir.as_path(), txn_dir);
+
+        if result.is_err() {
+            let _ = fs::remove_file(&marker);
+            let _ = sync_dir(txn_dir);
+        }
+
+        result
+    }
+
+    fn commit_renames(
+        &self,
+        pkg: &InstalledPackage,
+        stage_dir: &Path,
+        backup_dir: &Path,
+        txn_dir: &Path,
+    ) -> Result<(), DbError> {
         let final_dir = self.installed_dir.join(&pkg.name);
-        let backup_dir = self.tmp_dir.join(format!(".backup-{}-{}", pkg.name, pid));
 
         if final_dir.exists() {
             if backup_dir.exists() {
-                fs::remove_dir_all(&backup_dir)?;
+                fs::remove_dir_all(backup_dir)?;
+                sync_dir(txn_dir)?;
             }
-            fs::rename(&final_dir, &backup_dir)?;
+
+            if let Err(e) = fs::rename(&final_dir, backup_dir) {
+                return Err(DbError::Io(e));
+            }
+
+            if let Err(e) = sync_dir(self.installed_dir.as_path()).and_then(|_| sync_dir(txn_dir)) {
+                let _ = fs::rename(backup_dir, &final_dir);
+                let _ = sync_dir(self.installed_dir.as_path());
+                let _ = sync_dir(txn_dir);
+                return Err(DbError::Io(e));
+            }
         }
 
-        if let Err(e) = fs::rename(&stage_dir, &final_dir) {
+        if let Err(e) = fs::rename(stage_dir, &final_dir) {
             if backup_dir.exists() {
-                let _ = fs::rename(&backup_dir, &final_dir);
+                let _ = fs::rename(backup_dir, &final_dir);
+                let _ = sync_dir(self.installed_dir.as_path());
+                let _ = sync_dir(txn_dir);
             }
             return Err(DbError::Io(e));
         }
 
+        if let Err(e) = sync_dir(self.installed_dir.as_path()).and_then(|_| sync_dir(txn_dir)) {
+            let _ = fs::rename(&final_dir, stage_dir);
+
+            if backup_dir.exists() {
+                let _ = fs::rename(backup_dir, &final_dir);
+            }
+
+            let _ = sync_dir(self.installed_dir.as_path());
+            let _ = sync_dir(txn_dir);
+            return Err(DbError::Io(e));
+        }
+
         if backup_dir.exists() {
-            let _ = fs::remove_dir_all(&backup_dir);
+            let _ = fs::remove_dir_all(backup_dir);
+            let _ = sync_dir(txn_dir);
         }
 
         Ok(())
@@ -248,10 +320,11 @@ impl Database {
         if !pkg_dir.exists() {
             return Err(DbError::NotFound(name.to_string()));
         }
+
         fs::remove_dir_all(pkg_dir)?;
+        sync_dir(self.installed_dir.as_path())?;
         Ok(())
     }
-
 
     pub fn tracked_dirs(&self) -> Result<HashSet<PathBuf>, DbError> {
         let mut dirs = HashSet::new();
@@ -334,8 +407,46 @@ impl Database {
         Ok(false)
     }
 
+    pub fn file_owner_index(&self) -> Result<HashMap<PathBuf, String>, DbError> {
+        let mut indices = HashMap::new();
+        if !self.installed_dir.exists() {
+            return Ok(indices);
+        }
+
+        for entry in fs::read_dir(self.installed_dir.as_path())? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+
+            let pkg_name = entry.file_name().to_string_lossy().into_owned();
+            let files_path = entry.path().join("files");
+            if !files_path.is_file() {
+                continue;
+            }
+
+            let reader = BufReader::new(File::open(files_path)?);
+            for (i, line) in reader.lines().enumerate() {
+                let line = line?;
+                if line.is_empty() {
+                    continue;
+                }
+
+                let record = parse_file_line(&pkg_name, i + 1, &line)?;
+                if record.kind == FileKind::Directory {
+                    continue;
+                }
+
+                indices.entry(record.path).or_insert(pkg_name.clone());
+            }
+        }
+
+        Ok(indices)
+    }
+
     pub fn uninstall(&self, name: &str) -> Result<(), DbError> {
         let files = self.files(name)?;
+        let mut touched_dirs: HashSet<PathBuf> = HashSet::new();
 
         for file in files.iter().filter(|f| f.kind != FileKind::Directory) {
             if self.is_referenced_by_others(&file.path, name)? {
@@ -344,7 +455,11 @@ impl Database {
 
             let path = self.root.join(&file.path);
             match fs::remove_file(&path) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if let Some(parent) = path.parent() {
+                        touched_dirs.insert(parent.to_path_buf());
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(DbError::Io(e)),
             }
@@ -364,9 +479,21 @@ impl Database {
 
             let path = self.root.join(&dir.path);
             match fs::remove_dir(&path) {
-                Ok(()) => {}
+                Ok(()) => {
+                    if let Some(parent) = path.parent() {
+                        touched_dirs.insert(parent.to_path_buf());
+                    }
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(e) => return Err(DbError::Io(e)),
+            }
+        }
+
+        for dir in touched_dirs {
+            match sync_dir(&dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(DbError::Io(e)),
             }
         }
@@ -409,6 +536,25 @@ impl Database {
         Ok(orphans)
     }
 
+    pub fn protected_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+
+        for path in [&self.installed_dir, &self.tmp_dir] {
+            if let Ok(relative) = path.strip_prefix(&self.root) {
+                paths.push(relative.to_path_buf());
+            }
+        }
+
+        paths
+    }
+
+    pub fn root_path(&self) -> &Path {
+        self.root.as_path()
+    }
+
+    pub fn installed_dir(&self) -> &Path {
+        self.installed_dir.as_path()
+    }
 }
 
 pub fn now_unix() -> u64 {
@@ -417,10 +563,6 @@ pub fn now_unix() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
-
-// ---------------------------------------------------------------------------
-// Manifest Serialization & Parsing
-// ---------------------------------------------------------------------------
 
 fn serialize_manifest(pkg: &InstalledPackage) -> String {
     let mut out = String::new();
@@ -495,8 +637,11 @@ fn parse_manifest(pkg_hint: &str, input: &str) -> Result<InstalledPackage, DbErr
                     other => {
                         return Err(DbError::CorruptRecord {
                             pkg: pkg_hint.to_string(),
-                            detail: format!("line {}: unknown install reason '{}'", line_num, other),
-                        })
+                            detail: format!(
+                                "line {}: unknown install reason '{}'",
+                                line_num, other
+                            ),
+                        });
                     }
                 };
             }
@@ -509,18 +654,19 @@ fn parse_manifest(pkg_hint: &str, input: &str) -> Result<InstalledPackage, DbErr
             }
             "dep" => {
                 let (dep_name_raw, ver_raw) =
-                    raw_val.split_once(' ').ok_or_else(|| DbError::CorruptRecord {
-                        pkg: pkg_hint.to_string(),
-                        detail: format!("line {}: invalid dependency '{}'", line_num, raw_val),
-                    })?;
-                let dep_ver =
-                    parse_pkg_version(ver_raw).map_err(|msg| DbError::CorruptRecord {
-                        pkg: pkg_hint.to_string(),
-                        detail: format!(
-                            "line {}: invalid dependency version '{}': {}",
-                            line_num, ver_raw, msg
-                        ),
-                    })?;
+                    raw_val
+                        .split_once(' ')
+                        .ok_or_else(|| DbError::CorruptRecord {
+                            pkg: pkg_hint.to_string(),
+                            detail: format!("line {}: invalid dependency '{}'", line_num, raw_val),
+                        })?;
+                let dep_ver = parse_pkg_version(ver_raw).map_err(|msg| DbError::CorruptRecord {
+                    pkg: pkg_hint.to_string(),
+                    detail: format!(
+                        "line {}: invalid dependency version '{}': {}",
+                        line_num, ver_raw, msg
+                    ),
+                })?;
                 deps.push(Dependency {
                     name: unescape_str(dep_name_raw),
                     version: dep_ver,
@@ -530,7 +676,7 @@ fn parse_manifest(pkg_hint: &str, input: &str) -> Result<InstalledPackage, DbErr
                 return Err(DbError::CorruptRecord {
                     pkg: pkg_hint.to_string(),
                     detail: format!("line {}: unknown key '{}'", line_num, other),
-                })
+                });
             }
         }
     }
@@ -575,7 +721,7 @@ fn parse_file_line(pkg: &str, line_num: usize, line: &str) -> Result<TrackedFile
             return Err(DbError::CorruptRecord {
                 pkg: pkg.to_string(),
                 detail: format!("line {}: unknown file kind '{}'", line_num, other),
-            })
+            });
         }
     };
 
@@ -592,10 +738,7 @@ fn parse_file_line(pkg: &str, line_num: usize, line: &str) -> Result<TrackedFile
     })
 }
 
-// ---------------------------------------------------------------------------
 // Version & String Helpers
-// ---------------------------------------------------------------------------
-
 fn format_semver(v: &SemanticVersion) -> String {
     if v.components.is_empty() {
         return "0".to_string();
@@ -657,7 +800,10 @@ fn parse_pkg_version(s: &str) -> Result<PackageVersion, String> {
     if s == "*" {
         return Ok(PackageVersion::Any);
     }
-    if let Some(inner) = s.strip_prefix("auto(").and_then(|rest| rest.strip_suffix(')')) {
+    if let Some(inner) = s
+        .strip_prefix("auto(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
         return Ok(PackageVersion::Auto(Box::new(parse_pkg_version(inner)?)));
     }
     if let Some(ver_str) = s.strip_prefix('=') {
@@ -692,7 +838,7 @@ fn parse_pkg_version(s: &str) -> Result<PackageVersion, String> {
     })
 }
 
-fn escape_str(s: &str) -> String {
+pub fn escape_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -706,7 +852,7 @@ fn escape_str(s: &str) -> String {
     out
 }
 
-fn unescape_str(s: &str) -> String {
+pub fn unescape_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(ch) = chars.next() {
@@ -728,3 +874,128 @@ fn unescape_str(s: &str) -> String {
     }
     out
 }
+
+fn sync_dir(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+fn sync_parent(path: &Path) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    sync_dir(parent)
+}
+
+fn create_dir_all_durable(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_dir_all_durable(parent)?;
+    }
+
+    match fs::create_dir(path) {
+        Ok(()) => sync_parent(path),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn write_file_durable(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
+}
+
+
+fn temp_db(tag: &str) -> (PathBuf, Database) {
+    let root: PathBuf = std::env::temp_dir().join(format!(
+        "graft-db-test-{}-{}",
+        tag,
+        std::process::id()
+    ));
+
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+
+    let db = Database::open(root.as_path(), Path::new("/var/cache/graft/db"));
+    (root, db)
+}
+
+
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_line_round_trips_hash() {
+        let original = TrackedFile {
+            kind: FileKind::Regular,
+            sha256: Some(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                    .to_string(),
+            ),
+            path: PathBuf::from("usr/bin/tool"),
+        };
+
+        let line = original.serialize_file_line();
+        let parsed = parse_file_line("pkg", 1, &line).unwrap();
+
+        assert_eq!(parsed, original);
+    }
+
+    #[test]
+    fn file_line_round_trips_none() {
+        let original = TrackedFile {
+            kind: FileKind::Symlink,
+            sha256: None,
+            path: PathBuf::from("usr/lib/link"),
+        };
+
+        let line = original.serialize_file_line();
+        let parsed = parse_file_line("pkg", 1, &line).unwrap();
+
+        assert_eq!(parsed, original);
+    }
+
+    #[test]
+    fn commit_install_round_trips_and_removes() {
+        let (root, db) = temp_db("commit");
+
+        let pkg = InstalledPackage {
+            name: "demo".to_string(),
+            version: SemanticVersion::new(vec![1, 0, 0]),
+            description: Some("demo package".to_string()),
+            website: None,
+            license: None,
+            reason: InstallReason::Explicit,
+            deps: Vec::new(),
+            installed_at: 123,
+        };
+
+        let files = vec![TrackedFile {
+            kind: FileKind::Regular,
+            sha256: Some("abc123".to_string()),
+            path: PathBuf::from("usr/bin/demo"),
+        }];
+
+        let txn = db.tmp_dir().join(".install-txn-test");
+        fs::create_dir_all(&txn).unwrap();
+        db.commit_install(&pkg, &files, txn.as_path()).unwrap();
+
+        assert!(db.is_installed("demo"));
+        assert_eq!(db.get("demo").unwrap().name, "demo");
+        assert_eq!(db.files("demo").unwrap(), files);
+
+        db.remove("demo").unwrap();
+        assert!(!db.is_installed("demo"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+

@@ -7,9 +7,12 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::graft::{
+    Checksum, GitRef, GraftFile, HashAlgorithm, PackageVersion, SemanticVersion, Source,
+    SourceScheme,
+};
 use crate::pkg_fetch::VersionProvider;
 use crate::ui;
-use crate::scion::{Checksum, GitRef, HashAlgorithm, PackageVersion, ScionFile, SemanticVersion, Source, SourceScheme};
 
 #[derive(Debug, Clone)]
 pub struct FetchOptions {
@@ -46,7 +49,7 @@ enum GitCheckout {
 }
 
 pub fn fetch_sources(
-    pkg: &ScionFile,
+    pkg: &GraftFile,
     version: &SemanticVersion,
     root_dir: &Path,
     destination: &Path,
@@ -87,7 +90,7 @@ pub fn fetch_sources(
 
 pub fn resolve_package_version(
     package: &str,
-    pkg: &ScionFile,
+    pkg: &GraftFile,
     versions: &mut dyn VersionProvider,
 ) -> Result<SemanticVersion, String> {
     let constraint = pkg.metadata.version.clone();
@@ -163,14 +166,8 @@ fn fetch_source(
                     )
                 })?;
             let filename = sanitize_filename(filename)?;
-            let (path, computed_hash) = copy_local_file(
-                index,
-                &source_path,
-                &filename,
-                source,
-                destination,
-                options,
-            )?;
+            let (path, computed_hash) =
+                copy_local_file(index, &source_path, &filename, source, destination, options)?;
 
             Ok(FetchedSource {
                 index,
@@ -195,7 +192,7 @@ fn prepare_http_source(
             url
         } else {
             String::from(format!("{}/", url)) // genuinely don't know why ts String::from is
-                                              // neccesary but the compiler was compaining
+            // neccesary but the compiler was compaining
         };
 
         if pattern.contains('*') || pattern.contains('?') {
@@ -281,13 +278,14 @@ fn fetch_http_file(
         ui::detail(format!("Verifying checksum for {filename}"));
     }
 
-    let computed_hash = match verify_file_checksum(temp_path.as_path(), source.hash.as_ref(), options) {
-        Ok(hash) => hash,
-        Err(error) => {
-            let _ = fs::remove_file(&temp_path);
-            return Err(error);
-        }
-    };
+    let computed_hash =
+        match verify_file_checksum(temp_path.as_path(), source.hash.as_ref(), options) {
+            Ok(hash) => hash,
+            Err(error) => {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+        };
 
     if final_path.exists() {
         fs::remove_file(&final_path).map_err(|error| {
@@ -352,13 +350,14 @@ fn copy_local_file(
         )
     })?;
 
-    let computed_hash = match verify_file_checksum(temp_path.as_path(), source.hash.as_ref(), options) {
-        Ok(hash) => hash,
-        Err(error) => {
-            let _ = fs::remove_file(&temp_path);
-            return Err(error);
-        }
-    };
+    let computed_hash =
+        match verify_file_checksum(temp_path.as_path(), source.hash.as_ref(), options) {
+            Ok(hash) => hash,
+            Err(error) => {
+                let _ = fs::remove_file(&temp_path);
+                return Err(error);
+            }
+        };
 
     if final_path.exists() {
         fs::remove_file(&final_path).map_err(|error| {
@@ -399,9 +398,9 @@ fn checkout_from_git_ref(
         Some(GitRef::Branch(branch)) => Ok(Some(GitCheckout::BranchOrTag(expand_template(
             branch, version,
         )?))),
-        Some(GitRef::Commit(commit)) => Ok(Some(GitCheckout::Commit(expand_template(
-            commit, version,
-        )?))),
+        Some(GitRef::Commit(commit)) => {
+            Ok(Some(GitCheckout::Commit(expand_template(commit, version)?)))
+        }
     }
 }
 
@@ -449,10 +448,7 @@ fn clone_git(
                 ])?;
             }
             Some(GitCheckout::Commit(commit)) => {
-                run_git(&[
-                    OsString::from("init"),
-                    temp_path.as_os_str().to_os_string(),
-                ])?;
+                run_git(&[OsString::from("init"), temp_path.as_os_str().to_os_string()])?;
 
                 run_git(&[
                     OsString::from("-C"),
@@ -555,9 +551,9 @@ fn repo_name(url: &str) -> String {
 fn verify_directory_hash(checksum: Option<&Checksum>) -> Result<Option<String>, String> {
     match checksum {
         None => Ok(None),
-        Some(_) => Err(
-            "checksum verification is not supported for git directory sources".to_string(),
-        ),
+        Some(_) => {
+            Err("checksum verification is not supported for git directory sources".to_string())
+        }
     }
 }
 
@@ -605,10 +601,7 @@ fn compute_hash(path: &Path, algorithm: HashAlgorithm) -> Result<String, String>
 
     let output = run_command(
         program,
-        &[
-            OsString::from("--"),
-            path.as_os_str().to_os_string(),
-        ],
+        &[OsString::from("--"), path.as_os_str().to_os_string()],
         &[],
     )?;
 
@@ -674,11 +667,7 @@ fn download_url_to_file(
                     return Ok(());
                 }
 
-                return Err(format!(
-                    "'curl' exited with {}: {}",
-                    status,
-                    detail.trim()
-                ));
+                return Err(format!("'curl' exited with {}: {}", status, detail.trim()));
             }
             Ok(None) => {
                 if let Ok(metadata) = fs::metadata(path) {
@@ -764,11 +753,7 @@ fn run_git(args: &[OsString]) -> Result<String, String> {
     run_command("git", args, &[("GIT_TERMINAL_PROMPT", "0")])
 }
 
-fn run_command(
-    program: &str,
-    args: &[OsString],
-    envs: &[(&str, &str)],
-) -> Result<String, String> {
+fn run_command(program: &str, args: &[OsString], envs: &[(&str, &str)]) -> Result<String, String> {
     let output = Command::new(program)
         .args(args)
         .envs(envs.iter().copied())
@@ -879,13 +864,9 @@ fn percent_encode_segment(value: &str) -> String {
 
     for byte in value.bytes() {
         match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~' => output.push(byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                output.push(byte as char)
+            }
             _ => output.push_str(&format!("%{:02X}", byte)),
         }
     }
@@ -928,9 +909,8 @@ fn listing_candidates(body: &str) -> BTreeSet<String> {
     }
 
     for token in body.split_whitespace() {
-        let token = token.trim_matches(|c: char| {
-            matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']')
-        });
+        let token = token
+            .trim_matches(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | '[' | ']'));
 
         if let Some(candidate) = normalize_candidate(token) {
             candidates.insert(candidate);

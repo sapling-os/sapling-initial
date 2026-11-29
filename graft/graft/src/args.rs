@@ -1,7 +1,7 @@
 use std::env;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process;
-use std::path::Path;
 
 #[derive(Debug)]
 pub struct Config {
@@ -9,26 +9,36 @@ pub struct Config {
     pub no_deps: bool,
     pub command: Command,
     pub root: Option<PathBuf>,
-    pub scion_directory: Option<PathBuf>,
+    pub graft_directory: Option<PathBuf>,
     pub verbose: bool,
-    pub quiet: bool
+    pub quiet: bool,
 }
 
 #[derive(Debug)]
 pub enum Command {
-    Sync { syncfile: PathBuf },
+    Sync {
+        syncfile: PathBuf,
+    },
     /// Fetch and build .graft files; don't install
-    Build { targets: Vec<String> },
+    Build {
+        targets: Vec<String>,
+    },
     /// Build (if needed) and install packages
-    Install { targets: Vec<String> },
+    Install {
+        targets: Vec<String>,
+    },
     /// Uninstall packages from `root`
-    Remove { targets: Vec<String> },
+    Remove {
+        targets: Vec<String>,
+    },
     /// Inspect local package database
     Query(QueryKind),
     /// Inspect contents of the graft file asociated with a package name.
-    Inspect{ targets: Vec<String> },
-    /// Lists availible uninstalled graft files. 
-    Avail
+    Inspect {
+        targets: Vec<String>,
+    },
+    /// Lists availible uninstalled graft files.
+    Avail,
 }
 
 #[derive(Debug)]
@@ -43,7 +53,7 @@ pub fn parse() -> Result<Config, String> {
     let mut args = env::args();
     let program_name = match args.next() {
         None => "graft".to_string(),
-        Some(name) => name
+        Some(name) => name,
     };
 
     let mut root = None;
@@ -52,7 +62,7 @@ pub fn parse() -> Result<Config, String> {
     let mut query_flag: Option<&'static str> = None;
     let mut sub_command: Option<String> = None;
     let mut targets: Vec<String> = Vec::new();
-    let mut scion_directory: Option<PathBuf> = None; 
+    let mut graft_directory: Option<PathBuf> = None;
     let mut verbose: bool = false;
     let mut quiet: bool = false;
     let mut end_of_flags = false;
@@ -87,14 +97,14 @@ pub fn parse() -> Result<Config, String> {
                 let val = args
                     .next()
                     .ok_or_else(|| format!("Flag '{}' requires a directory path", arg))?;
-                scion_directory = Some(PathBuf::from(val));
+                graft_directory = Some(PathBuf::from(val));
             }
             _ if arg.starts_with("--graft-directory=") => {
                 let val = &arg["--graft-directory=".len()..];
                 if val.is_empty() {
                     return Err("Flag '--graft-directory=' requires a non-empty path".into());
                 }
-                scion_directory = Some(PathBuf::from(val));
+                graft_directory = Some(PathBuf::from(val));
             }
             "-r" | "--root" => {
                 let val = args
@@ -113,7 +123,10 @@ pub fn parse() -> Result<Config, String> {
             "-l" | "--files" => query_flag = Some("files"),
             "-o" | "--owns" => query_flag = Some("owns"),
             _ if arg.starts_with('-') => {
-                return Err(format!("Unknown option: '{}'\nRun 'graft --help' for usage.", arg));
+                return Err(format!(
+                    "Unknown option: '{}'\nRun 'graft --help' for usage.",
+                    arg
+                ));
             }
             _ => {
                 if sub_command.is_none() {
@@ -125,7 +138,8 @@ pub fn parse() -> Result<Config, String> {
         }
     }
 
-    let sub = sub_command.ok_or_else(|| "No command specified. Run 'graft --help' for usage.".to_string())?;
+    let sub = sub_command
+        .ok_or_else(|| "No command specified. Run 'graft --help' for usage.".to_string())?;
 
     let command = match sub.as_str() {
         "build" | "b" => {
@@ -146,16 +160,30 @@ pub fn parse() -> Result<Config, String> {
         }
         "query" | "q" => parse_query(query_flag, targets)?,
         "sync" | "s" => {
-            if targets.len() > 1 {return Err(format!("Provide the `sync` command with no more than one path."))}
+            if targets.len() > 1 {
+                return Err(format!(
+                    "Provide the `sync` command with no more than one path."
+                ));
+            }
             let sync_path = PathBuf::from(targets[0].clone());
-            Command::Sync { syncfile: sync_path }
+            Command::Sync {
+                syncfile: sync_path,
+            }
         }
         "avail" | "a" => {
-            if targets.len() != 0 {return Err(format!("Provide the `avail` command with no additional arguments."))}
+            if targets.len() != 0 {
+                return Err(format!(
+                    "Provide the `avail` command with no additional arguments."
+                ));
+            }
             Command::Avail
-
         }
-        _ => return Err(format!("Unknown command: '{}'\nRun 'graft --help' for usage.", sub)),
+        _ => {
+            return Err(format!(
+                "Unknown command: '{}'\nRun 'graft --help' for usage.",
+                sub
+            ));
+        }
     };
 
     Ok(Config {
@@ -163,15 +191,18 @@ pub fn parse() -> Result<Config, String> {
         force,
         no_deps,
         command,
-        scion_directory,
+        graft_directory,
         verbose,
-        quiet
+        quiet,
     })
 }
 
 fn require_targets(targets: &[String], cmd: &str) -> Result<(), String> {
     if targets.is_empty() {
-        Err(format!("'graft {}' requires at least one package name or .graft path", cmd))
+        Err(format!(
+            "'graft {}' requires at least one package name or .graft path",
+            cmd
+        ))
     } else {
         Ok(())
     }
@@ -182,12 +213,13 @@ fn parse_query(flag: Option<&'static str>, mut targets: Vec<String>) -> Result<C
         (None, 0) => Ok(Command::Query(QueryKind::ListAll)),
         (None, 1) => Ok(Command::Query(QueryKind::Info(targets.remove(0)))),
         (Some("files"), 1) => Ok(Command::Query(QueryKind::Files(targets.remove(0)))),
-        (Some("owns"), 1) => Ok(Command::Query(QueryKind::Owns(PathBuf::from(targets.remove(0))))),
+        (Some("owns"), 1) => Ok(Command::Query(QueryKind::Owns(PathBuf::from(
+            targets.remove(0),
+        )))),
         (Some(f), 0) => Err(format!("'graft query --{}' requires an argument", f)),
         _ => Err("Invalid arguments for 'graft query'. Run 'graft --help' for usage.".into()),
     }
 }
-
 
 pub fn print_help(program_name: String, examples: bool) {
     let examples = if examples {
@@ -277,7 +309,7 @@ fn run_completion(words: &[String]) {
     };
 
     let mut root: Option<PathBuf> = None;
-    let mut scion_directory: Option<PathBuf> = None;
+    let mut graft_directory: Option<PathBuf> = None;
     let mut query_owns = false;
     let mut sub_command: Option<&str> = None;
     let mut expect_dir_value = false;
@@ -290,7 +322,7 @@ fn run_completion(words: &[String]) {
         match arg.as_str() {
             "-gd" | "--graft-directory" => expect_dir_value = true,
             _ if arg.starts_with("--graft-directory=") => {
-                scion_directory = Some(PathBuf::from(&arg["--graft-directory=".len()..]));
+                graft_directory = Some(PathBuf::from(&arg["--graft-directory=".len()..]));
             }
             "-r" | "--root" => expect_dir_value = true,
             _ if arg.starts_with("--root=") => {
@@ -311,7 +343,7 @@ fn run_completion(words: &[String]) {
     }
     for pair in completed_words.windows(2) {
         match pair[0].as_str() {
-            "-gd" | "--graft-directory" => scion_directory = Some(PathBuf::from(&pair[1])),
+            "-gd" | "--graft-directory" => graft_directory = Some(PathBuf::from(&pair[1])),
             "-r" | "--root" => root = Some(PathBuf::from(&pair[1])),
             _ => {}
         }
@@ -319,9 +351,25 @@ fn run_completion(words: &[String]) {
 
     if current.starts_with('-') {
         let flags = [
-            "--root", "--force", "--graft-directory", "--no-deps",
-            "--verbose", "--quiet", "--files", "--owns", "--help", "--version",
-            "-r", "-f", "-gd", "-v", "-q", "-l", "-o", "-h", "-V",
+            "--root",
+            "--force",
+            "--graft-directory",
+            "--no-deps",
+            "--verbose",
+            "--quiet",
+            "--files",
+            "--owns",
+            "--help",
+            "--version",
+            "-r",
+            "-f",
+            "-gd",
+            "-v",
+            "-q",
+            "-l",
+            "-o",
+            "-h",
+            "-V",
         ];
         for flag in flags {
             if flag.starts_with(current) {
@@ -332,7 +380,9 @@ fn run_completion(words: &[String]) {
     }
 
     let Some(sub) = sub_command else {
-        let commands = ["sync", "build", "install", "remove", "query", "avail", "inspect"];
+        let commands = [
+            "sync", "build", "install", "remove", "query", "avail", "inspect",
+        ];
         for cmd in commands {
             if cmd.starts_with(current) {
                 println!("{cmd}");
@@ -343,7 +393,7 @@ fn run_completion(words: &[String]) {
 
     match sub {
         "build" | "b" | "install" | "i" | "inspect" | "in" => {
-            let graft_dir = scion_directory
+            let graft_dir = graft_directory
                 .as_deref()
                 .unwrap_or_else(|| Path::new("/var/cache/graft/"));
 
