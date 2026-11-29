@@ -154,7 +154,6 @@ graft_directory = "/var/cache/graft/"
 no_deps = false
 force = false
 quiet = true
-verbose = false
 EOF
 
 cat << 'EOF' > "$ROOTFS_DIR/root/.config/helix/config.toml"
