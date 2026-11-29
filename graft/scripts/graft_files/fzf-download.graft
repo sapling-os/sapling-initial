@@ -1,5 +1,5 @@
 @metadata
-name: fzf_download
+name: fzf-download
 version: auto >= 0.1.0
 
 @source

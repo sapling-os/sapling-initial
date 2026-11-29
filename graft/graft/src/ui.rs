@@ -3,6 +3,10 @@ use std::io::{self, IsTerminal, Write};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+
 const RESET: &str = "\x1b[0m";
 const STEP_STYLE: &str = "\x1b[1;36m";
 const ARROW_STYLE: &str = "\x1b[36m";
@@ -330,6 +334,48 @@ impl Drop for Spinner {
     }
 }
 
+pub fn with_spinner<T, E>(
+    label: impl Into<String>,
+    f: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    if !live_progress_enabled() {
+        return f();
+    }
+
+    let label = label.into();
+    let done = Arc::new(AtomicBool::new(false));
+    let failed = Arc::new(AtomicBool::new(false));
+
+    let thread_done = Arc::clone(&done);
+    let thread_failed = Arc::clone(&failed);
+
+    let handle = thread::spawn(move || {
+        let mut spinner = Spinner::new(label);
+
+        while !thread_done.load(Ordering::Relaxed) {
+            spinner.tick();
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        if thread_failed.load(Ordering::Relaxed) {
+            spinner.abort();
+        } else {
+            spinner.finish();
+        }
+    });
+
+    let result = f();
+
+    if result.is_err() {
+        failed.store(true, Ordering::Relaxed);
+    }
+    done.store(true, Ordering::Relaxed);
+
+    let _ = handle.join();
+
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,3 +395,5 @@ mod tests {
         assert_eq!(fmt_duration(Duration::from_secs(65)), "1m05s");
     }
 }
+
+

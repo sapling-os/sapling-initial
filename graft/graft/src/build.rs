@@ -644,35 +644,25 @@ fn run_without_bubblewrap(
     }
 }
 
-fn run_process_with_spinner(command: &mut ProcessCommand, label: &str) -> io::Result<ExitStatus> {
-    let mut spinner = ui::Spinner::new(label);
+fn run_process_with_spinner(
+    command: &mut ProcessCommand,
+    label: &str,
+) -> io::Result<ExitStatus> {
+    ui::with_spinner(label, || {
+        let mut child = command.spawn()?;
 
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            spinner.abort();
-            return Err(error);
-        }
-    };
-
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                spinner.finish();
-                return Ok(status);
-            }
-            Ok(None) => {
-                spinner.tick();
-                thread::sleep(Duration::from_millis(100));
-            }
-            Err(error) => {
-                spinner.abort();
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(error);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => thread::sleep(Duration::from_millis(100)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
             }
         }
-    }
+    })
 }
 
 fn add_ro_bind_if_exists(command: &mut ProcessCommand, dest: &str) {

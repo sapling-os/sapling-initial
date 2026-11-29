@@ -329,7 +329,21 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(hash.to_ascii_lowercase())
 }
 
+
 pub fn install_package(
+    target_root: &PathBuf,
+    package_dest: &PathBuf,
+    pkg: &InstalledPackage,
+    db: &mut Database,
+    force: bool,
+) -> Result<usize, String> {
+    ui::with_spinner(
+        format!("Installing {} {}", pkg.name, pkg.version),
+        || install_package_inner(target_root, package_dest, pkg, db, force),
+    )
+}
+
+pub fn install_package_inner(
     target_root: &PathBuf,
     package_dest: &PathBuf,
     pkg: &InstalledPackage,
