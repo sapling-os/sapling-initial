@@ -8,12 +8,32 @@ use std::sync::Arc;
 use std::thread;
 
 const RESET: &str = "\x1b[0m";
-const STEP_STYLE: &str = "\x1b[1;36m";
-const ARROW_STYLE: &str = "\x1b[36m";
-const SUCCESS_STYLE: &str = "\x1b[1;32m";
-const WARN_STYLE: &str = "\x1b[1;33m";
-const ERROR_STYLE: &str = "\x1b[1;31m";
-const DETAIL_STYLE: &str = "\x1b[2m";
+
+// not all of these are used, but I figured better to provide them all and not need them:
+pub const STEP_STYLE: &str = "\x1b[1;36m";
+pub const ARROW_STYLE: &str = "\x1b[36m";
+pub const SUCCESS_STYLE: &str = "\x1b[1;32m";
+pub const WARN_STYLE: &str = "\x1b[1;33m";
+pub const ERROR_STYLE: &str = "\x1b[1;31m";
+pub const DETAIL_STYLE: &str = "\x1b[2m";
+
+pub const HEADER_STYLE: &str = "\x1b[1;4m";
+pub const SUBHEADER_STYLE: &str = "\x1b[1;37m";
+pub const MUTED_STYLE: &str = "\x1b[90m";
+
+pub const PATH_STYLE: &str = "\x1b[4;34m";
+pub const CODE_STYLE: &str = "\x1b[35m";
+pub const HIGHLIGHT_STYLE: &str = "\x1b[1;35m";
+
+pub const PROMPT_STYLE: &str = "\x1b[1;34m";
+pub const HINT_STYLE: &str = "\x1b[3;36m";
+pub const DEBUG_STYLE: &str = "\x1b[2;35m";
+pub const SKIPPED_STYLE: &str = "\x1b[9;90m";
+
+pub const ERROR_BADGE: &str = "\x1b[1;37;41m";
+pub const WARN_BADGE: &str = "\x1b[1;30;43m";
+pub const INFO_BADGE: &str = "\x1b[1;30;46m";
+
 
 #[derive(Clone, Copy)]
 struct UiConfig {
@@ -57,7 +77,7 @@ pub fn live_progress_enabled() -> bool {
     config().live
 }
 
-fn paint(style: &str, text: &str) -> String {
+pub fn paint(style: &str, text: &str) -> String {
     if config().color {
         format!("{style}{text}{RESET}")
     } else {

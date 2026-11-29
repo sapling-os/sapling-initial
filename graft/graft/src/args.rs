@@ -37,8 +37,8 @@ pub enum Command {
     Inspect {
         targets: Vec<String>,
     },
-    /// Lists availible uninstalled graft files.
-    Avail,
+    /// Lists availible uninstalled graft files. Optional substring to substring search on.
+    Avail(Option<String>),
 }
 
 #[derive(Debug)]
@@ -171,12 +171,16 @@ pub fn parse() -> Result<Config, String> {
             }
         }
         "avail" | "a" => {
-            if targets.len() != 0 {
+            let string_opt = if targets.len() > 1 {
                 return Err(format!(
-                    "Provide the `avail` command with no additional arguments."
+                    "Provide the `avail` command with at most one name to search for."
                 ));
-            }
-            Command::Avail
+            } else if targets.len() == 1 {
+                Some(targets[0].clone())
+            } else {
+                None
+            };
+            Command::Avail(string_opt)
         }
         _ => {
             return Err(format!(
