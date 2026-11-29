@@ -1,4 +1,4 @@
-#   <img src="design_resources/sapling_logo.svg" alt="icon" style="height: 1em; vertical-align: -0.02em;">  About Sapling
+#   <img src="design_resources/sapling_logo.svg" alt="icon" style="height: 1.2em; vertical-align: -0.02;">  About Sapling
 
 
 Installing linux, even Linux From Scratch, relies heavily on pre-compiled binaries. We thought we could do better, so we did. This is **Sapling**: a Linux distribution with one binary dependency.
