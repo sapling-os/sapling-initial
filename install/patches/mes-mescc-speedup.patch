@@ -1,0 +1,145 @@
+--- a/module/mescc/compile.scm
++++ b/module/mescc/compile.scm
+@@ -108,9 +108,13 @@
+         ((string? o) (->size (get-type o info) info))
+         (else (error "->size>: not a <type>:" o))))
+ 
++(define %mesc-debug? (getenv "MESC_DEBUG"))
++
+ (define (ast->type o info)
+   (define (type-helper o info)
+-    (if (getenv "MESC_DEBUG")
++    (if %mesc-debug?
+         (format (current-error-port) "type-helper: ~s\n" o))
+     (pmatch o
+       (,t (guard (type? t)) t)
+@@ -409,7 +413,7 @@
+ (define (ident->variable info o)
+   (or (assoc-ref (.locals info) o)
+       (assoc-ref (.statics info) o)
+-      (assoc-ref (filter (negate static-global?) (.globals info)) o)
++      (assoc-nonstatic (.globals info) o)
+       (assoc-ref (.constants info) o)
+       (assoc-ref (.functions info) o)
+       (begin
+@@ -418,6 +422,18 @@
+ (define (static-global? o)
+   ((compose global:function cdr) o))
+ 
++(define (assoc-nonstatic alist key)
++  (let loop ((a alist))
++    (if (pair? a)
++        (if (equal? key (caar a))
++            (if (static-global? (car a)) (loop (cdr a)) (cdar a))
++            (loop (cdr a)))
++        #f)))
++
+ (define (string-global? o)
+   (and (pair? (car o))
+        (eq? (caar o) #:string)))
+@@ -452,8 +468,10 @@
+ (define (ast->size o info)
+   (->size (ast->type o info) info))
+ 
+ (define (append-text info text)
+-  (clone info #:text (append (.text info) text)))
++  (clone info #:text (append (reverse text) (.text info))))
+ 
+ (define (make-global-entry name storage type value)
+   (cons name (make-global name type value storage #f)))
+@@ -501,7 +519,7 @@
+   (lambda (o)
+     (cond ((assoc-ref (.locals info) o) => (cut local->r <> info))
+           ((assoc-ref (.statics info) o) => (cut global->r <> info))
+-          ((assoc-ref (filter (negate static-global?) (.globals info)) o) => (cut global->r <> info))
++          ((assoc-nonstatic (.globals info) o) => (cut global->r <> info))
+           ((assoc-ref (.constants info) o) => (cut value->r <> info))
+           (else (wrap-as (as info 'label->r `(#:address ,o)))))))
+ 
+@@ -531,7 +549,7 @@
+           ((assoc-ref (.statics info) o)
+            =>
+            (lambda (global) (wrap-as (as info 'label->r `(#:address ,global)))))
+-          ((assoc-ref (filter (negate static-global?) (.globals info)) o)
++          ((assoc-nonstatic (.globals info) o)
+            =>
+            (lambda (global) (wrap-as (as info 'label->r `(#:address ,global)))))
+           (else (wrap-as (as info 'label->r `(#:address ,o)))))))
+@@ -576,7 +594,7 @@
+                                 ((2) (wrap-as (as info 'r->word-label global)))
+                                 ((4) (wrap-as (as info 'r->long-label global)))
+                                 (else (wrap-as (as info 'r->label global)))))))
+-          ((assoc-ref (filter (negate static-global?) (.globals info)) o)
++          ((assoc-nonstatic (.globals info) o)
+            =>
+            (lambda (global) (let* ((size (->size global info))
+                                    (reg-size (->size "*" info))
+@@ -605,7 +623,7 @@
+                  ((2) (wrap-as (as info 'word-label-mem-add `(#:address ,o) n)))
+                  ((4) (wrap-as (as info 'long-mem-add `(#:address ,o) n)))
+                  (else (as info 'label-mem-add `(#:address ,o) n))))))
+-          ((assoc-ref (filter (negate static-global?) (.globals info)) o)
++          ((assoc-nonstatic (.globals info) o)
+            =>
+            (lambda (global)
+              (let* ((size (->size global info))
+@@ -1452,7 +1470,7 @@
+                                 (= size-b reg-size)))
+                       (not (and (= size reg-size)
+                                 (or (= size-b 1) (= size-b 2) (= size-b 4)))))
+-             (when (getenv "MESC_DEBUG")
++             (when %mesc-debug?
+                (format (current-error-port) "WARNING assign: ~a" (with-output-to-string (lambda () (pretty-print-c99 o))))
+                (format (current-error-port) "   size[~a]:~a != size[~a]:~a\n"  rank size rank-b size-b)))
+            (pmatch a
+@@ -1502,7 +1520,7 @@
+ 
+     (let ((info (helper)))
+       (if (null? (.post info)) info
+-          (append-text (clone info #:post '()) (.post info))))))
++          (clone info #:text (append (.post info) (.text info)) #:post '())))))
+ 
+ (define (mem->r type info)
+   (let* ((size (->size type info))
+@@ -2814,10 +2832,10 @@
+     (_ (error "fctn-defn:get-statement: not supported: " o))))
+ 
+ (define (fctn-defn->info o info)
+-  (define (assert-return text)
++  (define (assert-return text)          ; text is in reverse order
+     (let ((return (wrap-as (as info 'ret))))
+-      (if (equal? (list-tail text (- (length text) (length return))) return) text
+-          (append text return))))
++      (if (equal? (list-head text (length return)) return) text
++          (append return text))))
+   (let ((name (fctn-defn:get-name o)))
+     (mescc:trace name)
+     (let* ((type (fctn-defn:get-type info o))
+@@ -2827,14 +2845,14 @@
+            (statement (fctn-defn:get-statement o))
+            (function (cons name (make-function name type '())))
+            (functions (cons function (.functions info)))
+-           (info (clone info #:locals locals #:function name #:text text #:functions functions #:statics '()))
++           (info (clone info #:locals locals #:function name #:text (reverse text) #:functions functions #:statics '()))
+            (info (ast->info statement info))
+            (locals (.locals info))
+            (local (and (pair? locals) (car locals)))
+            (count (and=> local (compose local:id cdr)))
+            (reg-size (->size "*" info))
+            (stack (and count (* count reg-size))))
+-      (if (and stack (getenv "MESC_DEBUG")) (format (current-error-port) "        stack: ~a\n" stack))
++      (if (and stack %mesc-debug?) (format (current-error-port) "        stack: ~a\n" stack))
+       (clone info
+              #:function #f
+              #:globals (append (.statics info) (.globals info))
+--- a/module/mescc/M1.scm
++++ b/module/mescc/M1.scm
+@@ -279,7 +279,7 @@
+           ;; "<" aligns to multiple of 4 Bytes.
+           (display "<\n"))
+         (display (string-append ":" name "\n"))
+-        (for-each line->M1 (apply append text))))
++        (for-each line->M1 (apply append (reverse text)))))
+     (define (write-global o)
+       (define (labelize o)
+         (if (not (string? o)) o

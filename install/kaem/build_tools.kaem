@@ -1,0 +1,106 @@
+cd /
+
+TOOLS=/root/bin
+
+L=/M2libc
+S=/mescc-tools
+BASE=0x00600000
+
+${TOOLS}/M2-Planet --architecture amd64 \
+    -f ${L}/sys/types.h \
+    -f ${L}/stddef.h \
+    -f ${L}/stdarg.h \
+    -f ${L}/stdio.h \
+    -f ${L}/ctype.c \
+    -f ${L}/amd64/linux/unistd.c \
+    -f ${L}/amd64/linux/fcntl.c \
+    -f ${L}/fcntl.c \
+    -f ${L}/stdlib.c \
+    -f ${L}/string.c \
+    -f ${L}/amd64/linux/sys/stat.c \
+    -f ${L}/sys/utsname.h \
+    -f ${L}/stdio.c \
+    -f ${L}/bootstrappable.c \
+    -f ${S}/stringify.c \
+    -f ${S}/M1-macro.c \
+    -o /M1.M1
+
+${TOOLS}/M1 --architecture amd64 --little-endian \
+    -f ${L}/amd64/amd64_defs.M1 \
+    -f ${L}/amd64/libc-full.M1 \
+    -f /M1.M1 \
+    -o /M1.hex2
+
+${TOOLS}/hex2 --architecture amd64 --little-endian --base-address ${BASE} \
+    -f ${L}/amd64/ELF-amd64.hex2 \
+    -f /M1.hex2 \
+    -o ${TOOLS}/M1-linux
+
+${TOOLS}/M2-Planet --architecture amd64 \
+    -f ${L}/sys/types.h \
+    -f ${L}/stddef.h \
+    -f ${L}/stdarg.h \
+    -f ${L}/stdio.h \
+    -f ${L}/ctype.c \
+    -f ${L}/amd64/linux/unistd.c \
+    -f ${L}/amd64/linux/fcntl.c \
+    -f ${L}/fcntl.c \
+    -f ${L}/stdlib.c \
+    -f ${L}/string.c \
+    -f ${L}/amd64/linux/sys/stat.c \
+    -f ${L}/sys/utsname.h \
+    -f ${L}/stdio.c \
+    -f ${L}/bootstrappable.c \
+    -f ${S}/hex2.h \
+    -f ${S}/hex2_linker.c \
+    -f ${S}/hex2_word.c \
+    -f ${S}/hex2.c \
+    -o /hex2.M1
+
+${TOOLS}/M1 --architecture amd64 --little-endian \
+    -f ${L}/amd64/amd64_defs.M1 \
+    -f ${L}/amd64/libc-full.M1 \
+    -f /hex2.M1 \
+    -o /hex2.hex2
+
+${TOOLS}/hex2 --architecture amd64 --little-endian --base-address ${BASE} \
+    -f ${L}/amd64/ELF-amd64.hex2 \
+    -f /hex2.hex2 \
+    -o ${TOOLS}/hex2-linux
+
+${TOOLS}/M2-Planet --architecture amd64 \
+    -f ${L}/sys/types.h \
+    -f ${L}/stddef.h \
+    -f ${L}/stdarg.h \
+    -f ${L}/stdio.h \
+    -f ${L}/ctype.c \
+    -f ${L}/amd64/linux/unistd.c \
+    -f ${L}/amd64/linux/fcntl.c \
+    -f ${L}/fcntl.c \
+    -f ${L}/stdlib.c \
+    -f ${L}/string.c \
+    -f ${L}/amd64/linux/sys/stat.c \
+    -f ${L}/sys/utsname.h \
+    -f ${L}/stdio.c \
+    -f ${L}/bootstrappable.c \
+    -f ${S}/stringify.c \
+    -f ${S}/blood-elf.c \
+    -o /blood-elf.M1
+
+${TOOLS}/M1 --architecture amd64 --little-endian \
+    -f ${L}/amd64/amd64_defs.M1 \
+    -f ${L}/amd64/libc-full.M1 \
+    -f /blood-elf.M1 \
+    -o /blood-elf.hex2
+
+${TOOLS}/hex2 --architecture amd64 --little-endian --base-address ${BASE} \
+    -f ${L}/amd64/ELF-amd64.hex2 \
+    -f /blood-elf.hex2 \
+    -o ${TOOLS}/blood-elf-linux
+
+${TOOLS}/rm /M1.M1
+${TOOLS}/rm /M1.hex2
+${TOOLS}/rm /hex2.M1
+${TOOLS}/rm /hex2.hex2
+${TOOLS}/rm /blood-elf.M1
+${TOOLS}/rm /blood-elf.hex2

@@ -136,6 +136,10 @@ bootstrap-seeds\UEFI\amd64\hex0-seed.efi bootstrap-seeds\UEFI\amd64\kaem-optiona
 \root\bin\rm /amd64/artifact/M2-Mesoplanet-1.hex2
 \root\bin\rm /amd64/artifact/M2-Mesoplanet-1.M1
 \root\bin\rm /amd64/artifact/M2.efi
+
+# rebuild blood-elf
+\root\bin\kaem --verbose -f /build_tools.kaem
+
 rm_stage0.nsh
 
 # compile mescc
@@ -146,4 +150,12 @@ rm_stage0.nsh
 \root\bin\rm /mes-test.scm
 \root\bin\kaem --verbose -f /run_mes.kaem
 
-# echo "DONE!!! May getting to tcc be swift and painless"
+# compile libc+tcc.a
+\root\bin\kaem --verbose -f /mes_libc.kaem
+
+# compile bootstrappable tinycc
+\root\bin\kaem --verbose -f /tcc_build.kaem
+\root\bin\kaem --verbose --non-strict -f /tcc_test.kaem
+
+# compile the linux kernel with the new tcc
+\root\bin\kaem --verbose -f /kernel_build.kaem

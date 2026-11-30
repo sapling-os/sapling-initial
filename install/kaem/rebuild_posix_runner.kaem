@@ -1,0 +1,8 @@
+cd /posix-runner
+
+M2LIBC_PATH=/M2libc
+PATH=/root/bin
+
+/root/bin/M2-Mesoplanet --os UEFI --architecture amd64 \
+    --file posix-runner.c \
+    --output /root/bin/posix-runner

@@ -1,0 +1,41 @@
+cd /tinycc
+
+MES_PREFIX=/mes
+MES_LIB=/mes/lib
+%prefix=/mes
+%includedir=/mes/include
+%libdir=/mes/lib
+MES_MAX_STRING=10000000
+MES_ARENA=45000000
+MES_STACK=60000
+GUILE_LOAD_PATH=/mes/mes/module:/mes/module:/nyacc
+PATH=/root/bin
+
+M1=/root/bin/M1-linux
+HEX2=/root/bin/hex2-linux
+BLOOD_ELF=/root/bin/blood-elf-linux
+
+alias mescc="posix-runner /mes/bin/mes-m2 --no-auto-compile -e main -L /mes/mes/module -L /mes/module /mes/module/mescc-many.scm --"
+
+alias tf="-D BOOTSTRAP=1 -D TCC_TARGET_I386=1 -D CONFIG_TCCBOOT=1 -D CONFIG_TCC_STATIC=1 -D CONFIG_USE_LIBGCC=1 -D TCC_MES_LIBC=1 -D HAVE_LONG_LONG=1 -D __SIZEOF_LONG_LONG__=8 -D HAVE_SETJMP=1 -D TCC_LIBGCC=\"/mes/lib/libc.a\" -D TCC_LIBTCC1_MES=\"libtcc1-mes.a\" -D CONFIG_TCCDIR=\"/mes/lib/tcc\" -D CONFIG_TCC_ELFINTERP=\"/mes/loader\" -D CONFIG_TCC_CRTPREFIX=\"/mes/lib:{B}/lib:.\" -D CONFIG_TCC_LIBPATHS=\"/mes/lib:{B}/lib:.\" -D CONFIG_TCC_SYSINCLUDEPATHS=\"/mes/include:{B}/include\" -I . -I /mes/lib -I /mes/include"
+
+mescc  -m 32 -S -o /tccpp.s tf tccpp.c \
+    -- -m 32 -S -o /tccgen.s tf tccgen.c \
+    -- -m 32 -S -o /tccelf.s tf tccelf.c \
+    -- -m 32 -S -o /tccrun.s tf tccrun.c \
+    -- -m 32 -S -o /i386-gen.s tf i386-gen.c \
+    -- -m 32 -S -o /i386-link.s tf i386-link.c \
+    -- -m 32 -S -o /i386-asm.s tf i386-asm.c \
+    -- -m 32 -S -o /tccasm.s tf tccasm.c \
+    -- -m 32 -S -o /libtcc.s tf libtcc.c \
+    -- -m 32 -S -o /tcc.s tf tcc.c \
+    -- -m 32 -nostdlib -o /tinycc/tcc-mes \
+    /tccpp.s /tccgen.s /tccelf.s /tccrun.s \
+    /i386-gen.s /i386-link.s /i386-asm.s \
+    /tccasm.s /libtcc.s /tcc.s \
+    /mes/lib/x86-mes/crt1.o \
+    -l c+tcc
+
+rm /tccpp.s /tccgen.s /tccelf.s /tccrun.s
+rm /i386-gen.s /i386-link.s /i386-asm.s
+rm /tccasm.s /libtcc.s /tcc.s

@@ -1,0 +1,9 @@
+#!/bin/bash
+
+rm -rf esp.img
+rm -rf linux-2.4.26
+rm -rf mes
+rm -rf nyacc-1.00.2
+rm -rf stage0-uefi
+rm -rf tccboot
+rm -rf tinycc
