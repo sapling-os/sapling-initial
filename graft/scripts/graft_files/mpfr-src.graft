@@ -8,6 +8,7 @@ index_url: https://ftp.gnu.org/gnu/mpfr/
 index_match: mpfr-{1}.{2}.{3}.tar.xz
 source_url: https://ftp.gnu.org/gnu/mpfr/mpfr-{1}.{2}.{3}.tar.xz
 hash: auto
+gpg: https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x5831D11A0D4DB02A
 
 @install
 install -Dm644 mpfr-$V.tar.xz "$GRAFT_DEST/usr/src/mpfr.tar.xz"

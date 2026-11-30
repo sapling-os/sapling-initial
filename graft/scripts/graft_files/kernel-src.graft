@@ -5,8 +5,11 @@ version: auto < 8
 @source
 index_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/
 index_match: linux-{1}.{2}.{3}.tar.xz
-source_url: https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-{1}.{2}.{3}.tar.xz
+source_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-{1}.{2}.{3}.tar.xz
 hash: auto
+hash_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc
+hash_match: linux-{1}.{2}.{3}.tar.xz
+gpg: https://keys.openpgp.org/vks/v1/by-fingerprint/B8868C80BA62A1FFFAF5FDA9632D3A06589DA6B1
 
 @install
 install -Dm644 linux-$V.tar.xz "$GRAFT_DEST/usr/src/linux.tar.xz"

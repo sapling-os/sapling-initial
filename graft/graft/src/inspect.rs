@@ -5,6 +5,7 @@ use crate::config::RuntimeConfig;
 use crate::graft::{Dependency, GraftFile};
 use crate::pkg_fetch::{NetworkVersionProvider, VersionProvider, resolve_package_version};
 use crate::ui;
+use crate::lockfile::Lockfile;
 
 use std::fs;
 use std::io;
@@ -19,15 +20,18 @@ pub fn handle_avail(config: &RuntimeConfig) -> Result<(), String> {
         .collect();
     if valid_pkgs.len() == 0 {
         println!("{}", ui::paint(ui::WARN_STYLE, "No available packages."));
-        return Ok(())
-    } 
+        return Ok(());
+    }
     match &config.command {
         Command::Avail(o) => match o {
             Some(filter) => {
-                valid_pkgs.retain(|s| s.to_ascii_lowercase().contains(filter.to_ascii_lowercase().as_str()));
+                valid_pkgs.retain(|s| {
+                    s.to_ascii_lowercase()
+                        .contains(filter.to_ascii_lowercase().as_str())
+                });
             }
             None => {}
-        }
+        },
         _ => {}
     }
 
@@ -65,27 +69,34 @@ fn print_file_to_inspect(
     vp: &mut dyn VersionProvider,
     print_path: bool,
 ) -> Result<(), String> {
-    let semver = resolve_package_version(&file.metadata.name, &file, vp)?;
 
-    let name_str   = ui::paint(ui::HEADER_STYLE, &format!("{}", file.metadata.name));
+    let lock = crate::lockfile::Lockfile::default();
+    let semver = resolve_package_version(&file.metadata.name, &file, &lock, false, vp)?;
+
+    let name_str = ui::paint(ui::HEADER_STYLE, &format!("{}", file.metadata.name));
     let semver_str = ui::paint(ui::MUTED_STYLE, &format!("v{}", semver));
 
     println!("{} {}", name_str, semver_str);
 
-    print_deps(config, &file.deps, vp, 0)?;
+    print_deps(config, &file.deps, vp, 0, &lock)?;
     if file.make_deps.len() > 0 {
         println!("{}", ui::paint(ui::HINT_STYLE, " ─ Build Dependencies:"));
-        print_deps(config, &file.make_deps, vp, 3)?;
+        print_deps(config, &file.make_deps, vp, 3, &lock)?;
     }
     if file.bootstrap_deps.len() > 0 {
-        println!("{}", ui::paint(ui::HINT_STYLE, " ─ Bootstrap Dependencies:"));
-        print_deps(config, &file.make_deps, vp, 3)?;
+        println!(
+            "{}",
+            ui::paint(ui::HINT_STYLE, " ─ Bootstrap Dependencies:")
+        );
+        print_deps(config, &file.make_deps, vp, 3, &lock)?;
     }
     if print_path {
         let path = get_graft_file_path_from_name(config, &file.metadata.name)?;
 
-        println!("{}", ui::paint(ui::PATH_STYLE, &format!("File located at {:?}", path)));
-        
+        println!(
+            "{}",
+            ui::paint(ui::PATH_STYLE, &format!("File located at {:?}", path))
+        );
     }
 
     Ok(())
@@ -95,19 +106,22 @@ fn print_deps(
     config: &RuntimeConfig,
     deps: &Vec<Dependency>,
     vp: &mut dyn VersionProvider,
-    prefix_spaces: usize
+    prefix_spaces: usize,
+    lock: &Lockfile
 ) -> Result<(), String> {
     for (i, d) in deps.iter().enumerate() {
-        for _ in 0..prefix_spaces { print!(" ") }
+        for _ in 0..prefix_spaces {
+            print!(" ")
+        }
         if i < deps.len() - 1 {
             print!("├─ ");
         } else {
             print!("└─ ");
         }
         let dep_file = get_graft_file_from_name(config, &d.name)?;
-        let dep_semver = resolve_package_version(&d.name, &dep_file, vp)?;
+        let dep_semver = resolve_package_version(&d.name, &dep_file, lock, false, vp)?;
 
-        let name_str   = ui::paint(ui::SUBHEADER_STYLE, &format!("{}", d.name));
+        let name_str = ui::paint(ui::SUBHEADER_STYLE, &format!("{}", d.name));
         let semver_str = ui::paint(ui::MUTED_STYLE, &format!("v{}", dep_semver));
         println!("{} {}", name_str, semver_str);
     }

@@ -7,6 +7,8 @@ index_url: git+https://github.com/junegunn/fzf.git
 index_match: v{1}.{2}.{3}
 source_url: https://github.com/junegunn/fzf/releases/download/v{1}.{2}.{3}/fzf-{1}.{2}.{3}-linux_amd64.tar.gz
 hash: auto
+hash_url: https://github.com/junegunn/fzf/releases/download/v{1}.{2}.{3}/fzf_{1}.{2}.{3}_checksums.txt
+hash_match: fzf-{1}.{2}.{3}-linux_amd64.tar.gz
 
 @build
 tar -xzf fzf-$V-linux_amd64.tar.gz

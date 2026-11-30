@@ -33,7 +33,7 @@ struct AppliedInstall {
 struct PlannedFile {
     relative_path: PathBuf,
     kind: FileKind,
-    sha256: Option<String>
+    sha256: Option<String>,
 }
 
 fn ordered_plan(planned: &[PlannedFile]) -> Vec<&PlannedFile> {
@@ -62,8 +62,6 @@ fn plan_paths(package_dest: &Path) -> io::Result<Vec<PlannedFile>> {
     walk_package(package_dest, package_dest, &mut planned)?;
     Ok(planned)
 }
-
-
 
 fn walk_package(source: &Path, package_dest: &Path, out: &mut Vec<PlannedFile>) -> io::Result<()> {
     for entry in fs::read_dir(source)? {
@@ -94,18 +92,15 @@ fn walk_package(source: &Path, package_dest: &Path, out: &mut Vec<PlannedFile>) 
         };
 
         let sha256 = if kind == FileKind::Regular {
-            Some(
-                sha256_file(&path)
-                    .map_err(|e| io::Error::new(io::ErrorKind::Other, e))?,
-            )
-        } else{
+            Some(sha256_file(&path).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?)
+        } else {
             None
         };
 
         out.push(PlannedFile {
             relative_path,
             kind,
-            sha256
+            sha256,
         });
         if file_type.is_dir() {
             walk_package(&path, package_dest, out)?;
@@ -126,7 +121,6 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
 
     sync_dir(parent)
 }
-
 
 fn validate_relative_path(path: &Path) -> Result<(), String> {
     if path.as_os_str().is_empty() {
@@ -269,10 +263,7 @@ fn check_conflicts(
                 ));
             }
             None if item.kind != FileKind::Directory => {
-                let existing_is_dir = existing
-                    .as_ref()
-                    .map(|meta| meta.is_dir())
-                    .unwrap_or(false);
+                let existing_is_dir = existing.as_ref().map(|meta| meta.is_dir()).unwrap_or(false);
 
                 if existing.is_some() && !force && !existing_is_dir {
                     errors.push(format!(
@@ -299,11 +290,7 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         .arg("--")
         .arg(path)
         .output()
-        .map_err(|e|
-                format!(
-                    "Couldn't produce sha256 sum for {}: {}", path.display(), e
-                )
-            )?;
+        .map_err(|e| format!("Couldn't produce sha256 sum for {}: {}", path.display(), e))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -329,7 +316,6 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(hash.to_ascii_lowercase())
 }
 
-
 pub fn install_package(
     target_root: &PathBuf,
     package_dest: &PathBuf,
@@ -337,10 +323,9 @@ pub fn install_package(
     db: &mut Database,
     force: bool,
 ) -> Result<usize, String> {
-    ui::with_spinner(
-        format!("Installing {} {}", pkg.name, pkg.version),
-        || install_package_inner(target_root, package_dest, pkg, db, force),
-    )
+    ui::with_spinner(format!("Installing {} {}", pkg.name, pkg.version), || {
+        install_package_inner(target_root, package_dest, pkg, db, force)
+    })
 }
 
 pub fn install_package_inner(
@@ -416,7 +401,7 @@ pub fn install_package_inner(
         target_root.as_path(),
         txn_dir.as_path(),
         &graft_dirs,
-        &mut journal
+        &mut journal,
     )?;
 
     let file_count = applied.files.len();
@@ -450,14 +435,11 @@ pub fn install_package_inner(
     }
 }
 
-
 fn temp_sibling(target: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     target.with_file_name(format!(".graft-tmp-{}-{}", std::process::id(), n))
 }
-
-
 
 fn install_one(
     item: &PlannedFile,
@@ -467,7 +449,7 @@ fn install_one(
     graft_dirs: &HashSet<PathBuf>,
     actions: &mut Vec<FileAction>,
     files: &mut Vec<TrackedFile>,
-    journal: &mut Journal
+    journal: &mut Journal,
 ) -> Result<(), String> {
     let target = target_root.join(&item.relative_path);
 
@@ -484,7 +466,6 @@ fn install_one(
                 }
 
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    
                     journal.record(FileKind::Directory, None, item.relative_path.as_path())?;
 
                     actions.push(FileAction {
@@ -494,29 +475,17 @@ fn install_one(
                     });
 
                     fs::create_dir(&target).map_err(|e| {
-                        format!(
-                            "Couldn't create directory '{}': {}",
-                            target.display(),
-                            e
-                        )
+                        format!("Couldn't create directory '{}': {}", target.display(), e)
                     })?;
                     sync_parent(target.as_path()).map_err(|e| {
-                        format!(
-                            "Couldn't sync directory '{}': {}",
-                            target.display(),
-                            e
-                        )
+                        format!("Couldn't sync directory '{}': {}", target.display(), e)
                     })?;
 
                     false
                 }
 
                 Err(e) => {
-                    return Err(format!(
-                        "Couldn't inspect '{}': {}",
-                        target.display(),
-                        e
-                    ));
+                    return Err(format!("Couldn't inspect '{}': {}", target.display(), e));
                 }
             };
 
@@ -540,11 +509,7 @@ fn install_one(
                 Ok(_) => true,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => false,
                 Err(e) => {
-                    return Err(format!(
-                        "Couldn't inspect '{}': {}",
-                        target.display(),
-                        e
-                    ));
+                    return Err(format!("Couldn't inspect '{}': {}", target.display(), e));
                 }
             };
 
@@ -587,13 +552,8 @@ fn install_one(
             let temp = temp_sibling(target.as_path());
 
             let result = if item.kind == FileKind::Symlink {
-                let link_target = fs::read_link(&source).map_err(|e| {
-                    format!(
-                        "Couldn't read symlink '{}': {}",
-                        source.display(),
-                        e
-                    )
-                })?;
+                let link_target = fs::read_link(&source)
+                    .map_err(|e| format!("Couldn't read symlink '{}': {}", source.display(), e))?;
 
                 std::os::unix::fs::symlink(&link_target, &temp)
                     .and_then(|_| fs::rename(&temp, &target))
@@ -672,7 +632,7 @@ fn apply_install(
     target_root: &Path,
     txn_dir: &Path,
     graft_dirs: &HashSet<PathBuf>,
-    journal: &mut Journal
+    journal: &mut Journal,
 ) -> Result<AppliedInstall, String> {
     let ordered = ordered_plan(planned);
 
@@ -688,17 +648,14 @@ fn apply_install(
             graft_dirs,
             &mut actions,
             &mut files,
-            journal
+            journal,
         ) {
             let rollback_errors = rollback(&actions);
 
             if rollback_errors.is_empty() {
                 let _ = fs::remove_dir_all(txn_dir);
 
-                return Err(format!(
-                    "Install failed: {}; changes rolled back",
-                    e
-                ));
+                return Err(format!("Install failed: {}; changes rolled back", e));
             }
 
             return Err(format!(
@@ -754,7 +711,7 @@ mod tests {
         let planned = vec![PlannedFile {
             relative_path: PathBuf::from("opt/tool/bin"),
             kind: FileKind::Regular,
-            sha256: None
+            sha256: None,
         }];
 
         let mut owners = HashMap::new();
@@ -774,7 +731,7 @@ mod tests {
         let planned = vec![PlannedFile {
             relative_path: PathBuf::from("opt/tool/bin"),
             kind: FileKind::Regular,
-            sha256: None
+            sha256: None,
         }];
 
         let mut owners = HashMap::new();
@@ -793,7 +750,7 @@ mod tests {
         let planned = vec![PlannedFile {
             relative_path: PathBuf::from("opt/tool/bin"),
             kind: FileKind::Regular,
-            sha256: None
+            sha256: None,
         }];
 
         let err = check_conflicts(
@@ -830,258 +787,239 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
     }
 
-#[test]
-fn hashes_known_content() {
-    let dir = temp_root("hash");
-    let file = dir.join("abc.txt");
-    fs::write(&file, b"abc").unwrap();
+    #[test]
+    fn hashes_known_content() {
+        let dir = temp_root("hash");
+        let file = dir.join("abc.txt");
+        fs::write(&file, b"abc").unwrap();
 
-    let hash = sha256_file(&file).unwrap();
+        let hash = sha256_file(&file).unwrap();
 
-    assert_eq!(
-        hash,
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
+        assert_eq!(
+            hash,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
 
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn hashes_filename_with_newline() {
-    let dir = temp_root("weird");
-    let file = dir.join("weird\nname");
-    fs::write(&file, b"abc").unwrap();
-
-    assert_eq!(
-        sha256_file(&file).unwrap(),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn plan_records_hash_for_regular_files_only() {
-    let dir = temp_root("plan-hash");
-    fs::create_dir_all(dir.join("sub")).unwrap();
-    fs::write(dir.join("sub/file.txt"), b"abc").unwrap();
-    std::os::unix::fs::symlink("file.txt", dir.join("sub/link")).unwrap();
-
-    let planned = plan_paths(dir.as_path()).unwrap();
-
-    let file = planned
-        .iter()
-        .find(|p| p.relative_path == Path::new("sub/file.txt"))
-        .unwrap();
-    assert_eq!(
-        file.sha256.as_deref(),
-        Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-    );
-
-    let link = planned
-        .iter()
-        .find(|p| p.relative_path == Path::new("sub/link"))
-        .unwrap();
-    assert_eq!(link.sha256, None);
-
-    let sub = planned
-        .iter()
-        .find(|p| p.relative_path == Path::new("sub"))
-        .unwrap();
-    assert_eq!(sub.sha256, None);
-
-    let _ = fs::remove_dir_all(&dir);
-}
-
-
-
-#[test]
-fn rollback_removes_created_file() {
-    let root = temp_root("rb-created-file");
-    let target = root.join("opt/tool/bin");
-    fs::create_dir_all(target.parent().unwrap()).unwrap();
-    fs::write(&target, b"new").unwrap();
-
-    let actions = vec![FileAction {
-        target: target.clone(),
-        backup: None,
-        installed_kind: FileKind::Regular,
-    }];
-
-    assert!(rollback(&actions).is_empty());
-    assert!(!target.exists());
-
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn rollback_restores_backup() {
-    let root = temp_root("rb-restore");
-    let txn = root.join("txn");
-    fs::create_dir_all(&txn).unwrap();
-
-    let target = root.join("opt/tool/bin");
-    fs::create_dir_all(target.parent().unwrap()).unwrap();
-    fs::write(&target, b"new").unwrap();
-
-    let backup = txn.join("backup-0000");
-    fs::write(&backup, b"old").unwrap();
-
-    let actions = vec![FileAction {
-        target: target.clone(),
-        backup: Some(backup.clone()),
-        installed_kind: FileKind::Regular,
-    }];
-
-    assert!(rollback(&actions).is_empty());
-    assert_eq!(fs::read(&target).unwrap(), b"old");
-    assert!(!backup.exists());
-
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn rollback_removes_created_directory() {
-    let root = temp_root("rb-dir");
-    let target = root.join("opt/tool");
-    fs::create_dir_all(&target).unwrap();
-
-    let actions = vec![FileAction {
-        target: target.clone(),
-        backup: None,
-        installed_kind: FileKind::Directory,
-    }];
-
-    assert!(rollback(&actions).is_empty());
-    assert!(!target.exists());
-
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn rollback_restores_file_replaced_by_directory() {
-    let root = temp_root("rb-dir-over-file");
-    let txn = root.join("txn");
-    fs::create_dir_all(&txn).unwrap();
-
-    let target = root.join("opt/tool");
-    fs::create_dir_all(&target).unwrap();
-
-    let backup = txn.join("backup-0000");
-    fs::write(&backup, b"old file").unwrap();
-
-    let actions = vec![FileAction {
-        target: target.clone(),
-        backup: Some(backup.clone()),
-        installed_kind: FileKind::Directory,
-    }];
-
-    assert!(rollback(&actions).is_empty());
-    assert_eq!(fs::read(&target).unwrap(), b"old file");
-    assert!(!backup.exists());
-
-    let _ = fs::remove_dir_all(&root);
-}
-
-#[test]
-fn apply_install_writes_files_and_records_hashes() {
-    let pkg = temp_root("apply-pkg");
-    let root = temp_root("apply-root");
-    let txn = temp_root("apply-txn");
-
-    fs::create_dir_all(pkg.join("opt/tool")).unwrap();
-    fs::write(pkg.join("opt/tool/bin"), b"abc").unwrap();
-
-    let planned = plan_paths(pkg.as_path()).unwrap();
-    let mut journal = Journal::create(txn.as_path(), "demo").unwrap();
-
-    let applied = apply_install(
-        &planned,
-        pkg.as_path(),
-        root.as_path(),
-        txn.as_path(),
-        &HashSet::new(),
-        &mut journal,
-    )
-    .unwrap();
-
-    assert_eq!(fs::read(root.join("opt/tool/bin")).unwrap(), b"abc");
-
-    assert!(applied.files.iter().any(|f| {
-        f.path == Path::new("opt/tool/bin")
-            && f.sha256.as_deref()
-                == Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-    }));
-
-    drop(journal);
-
-    let _ = fs::remove_dir_all(&pkg);
-    let _ = fs::remove_dir_all(&root);
-    let _ = fs::remove_dir_all(&txn);
-}
-
-#[test]
-fn rejects_file_over_existing_directory() {
-    let root = temp_root("file-over-dir");
-    fs::create_dir_all(root.join("opt/tool/bin")).unwrap();
-
-    let planned = vec![PlannedFile {
-        relative_path: PathBuf::from("opt/tool/bin"),
-        kind: FileKind::Regular,
-        sha256: None,
-    }];
-
-    let err = check_conflicts(
-        &planned,
-        &HashMap::new(),
-        &[],
-        root.as_path(),
-        "mine",
-        true,
-    )
-    .unwrap_err();
-
-    assert!(err.contains("existing directory"));
-
-    let _ = fs::remove_dir_all(&root);
-
-}
-
-
-
-#[test]
-fn directory_over_file_is_always_rejected() {
-    let root = temp_root("dir-over-file");
-    fs::create_dir_all(root.join("opt/tool")).unwrap();
-    fs::write(root.join("opt/tool/bin"), b"x").unwrap();
-
-    let planned = vec![PlannedFile {
-        relative_path: PathBuf::from("opt/tool/bin"),
-        kind: FileKind::Directory,
-        sha256: None,
-    }];
-
-    for force in [false, true] {
-        let err = check_conflicts(
-            &planned,
-            &HashMap::new(),
-            &[],
-            root.as_path(),
-            "mine",
-            force,
-        )
-        .unwrap_err();
-
-        assert!(err.contains("not a directory"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
-    let _ = fs::remove_dir_all(&root);
-}
+    #[test]
+    fn hashes_filename_with_newline() {
+        let dir = temp_root("weird");
+        let file = dir.join("weird\nname");
+        fs::write(&file, b"abc").unwrap();
 
+        assert_eq!(
+            sha256_file(&file).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
 
+        let _ = fs::remove_dir_all(&dir);
+    }
 
+    #[test]
+    fn plan_records_hash_for_regular_files_only() {
+        let dir = temp_root("plan-hash");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/file.txt"), b"abc").unwrap();
+        std::os::unix::fs::symlink("file.txt", dir.join("sub/link")).unwrap();
 
+        let planned = plan_paths(dir.as_path()).unwrap();
 
+        let file = planned
+            .iter()
+            .find(|p| p.relative_path == Path::new("sub/file.txt"))
+            .unwrap();
+        assert_eq!(
+            file.sha256.as_deref(),
+            Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
 
+        let link = planned
+            .iter()
+            .find(|p| p.relative_path == Path::new("sub/link"))
+            .unwrap();
+        assert_eq!(link.sha256, None);
 
+        let sub = planned
+            .iter()
+            .find(|p| p.relative_path == Path::new("sub"))
+            .unwrap();
+        assert_eq!(sub.sha256, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_removes_created_file() {
+        let root = temp_root("rb-created-file");
+        let target = root.join("opt/tool/bin");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"new").unwrap();
+
+        let actions = vec![FileAction {
+            target: target.clone(),
+            backup: None,
+            installed_kind: FileKind::Regular,
+        }];
+
+        assert!(rollback(&actions).is_empty());
+        assert!(!target.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rollback_restores_backup() {
+        let root = temp_root("rb-restore");
+        let txn = root.join("txn");
+        fs::create_dir_all(&txn).unwrap();
+
+        let target = root.join("opt/tool/bin");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"new").unwrap();
+
+        let backup = txn.join("backup-0000");
+        fs::write(&backup, b"old").unwrap();
+
+        let actions = vec![FileAction {
+            target: target.clone(),
+            backup: Some(backup.clone()),
+            installed_kind: FileKind::Regular,
+        }];
+
+        assert!(rollback(&actions).is_empty());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert!(!backup.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rollback_removes_created_directory() {
+        let root = temp_root("rb-dir");
+        let target = root.join("opt/tool");
+        fs::create_dir_all(&target).unwrap();
+
+        let actions = vec![FileAction {
+            target: target.clone(),
+            backup: None,
+            installed_kind: FileKind::Directory,
+        }];
+
+        assert!(rollback(&actions).is_empty());
+        assert!(!target.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rollback_restores_file_replaced_by_directory() {
+        let root = temp_root("rb-dir-over-file");
+        let txn = root.join("txn");
+        fs::create_dir_all(&txn).unwrap();
+
+        let target = root.join("opt/tool");
+        fs::create_dir_all(&target).unwrap();
+
+        let backup = txn.join("backup-0000");
+        fs::write(&backup, b"old file").unwrap();
+
+        let actions = vec![FileAction {
+            target: target.clone(),
+            backup: Some(backup.clone()),
+            installed_kind: FileKind::Directory,
+        }];
+
+        assert!(rollback(&actions).is_empty());
+        assert_eq!(fs::read(&target).unwrap(), b"old file");
+        assert!(!backup.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_install_writes_files_and_records_hashes() {
+        let pkg = temp_root("apply-pkg");
+        let root = temp_root("apply-root");
+        let txn = temp_root("apply-txn");
+
+        fs::create_dir_all(pkg.join("opt/tool")).unwrap();
+        fs::write(pkg.join("opt/tool/bin"), b"abc").unwrap();
+
+        let planned = plan_paths(pkg.as_path()).unwrap();
+        let mut journal = Journal::create(txn.as_path(), "demo").unwrap();
+
+        let applied = apply_install(
+            &planned,
+            pkg.as_path(),
+            root.as_path(),
+            txn.as_path(),
+            &HashSet::new(),
+            &mut journal,
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(root.join("opt/tool/bin")).unwrap(), b"abc");
+
+        assert!(applied.files.iter().any(|f| {
+            f.path == Path::new("opt/tool/bin")
+                && f.sha256.as_deref()
+                    == Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        }));
+
+        drop(journal);
+
+        let _ = fs::remove_dir_all(&pkg);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&txn);
+    }
+
+    #[test]
+    fn rejects_file_over_existing_directory() {
+        let root = temp_root("file-over-dir");
+        fs::create_dir_all(root.join("opt/tool/bin")).unwrap();
+
+        let planned = vec![PlannedFile {
+            relative_path: PathBuf::from("opt/tool/bin"),
+            kind: FileKind::Regular,
+            sha256: None,
+        }];
+
+        let err = check_conflicts(&planned, &HashMap::new(), &[], root.as_path(), "mine", true)
+            .unwrap_err();
+
+        assert!(err.contains("existing directory"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn directory_over_file_is_always_rejected() {
+        let root = temp_root("dir-over-file");
+        fs::create_dir_all(root.join("opt/tool")).unwrap();
+        fs::write(root.join("opt/tool/bin"), b"x").unwrap();
+
+        let planned = vec![PlannedFile {
+            relative_path: PathBuf::from("opt/tool/bin"),
+            kind: FileKind::Directory,
+            sha256: None,
+        }];
+
+        for force in [false, true] {
+            let err = check_conflicts(
+                &planned,
+                &HashMap::new(),
+                &[],
+                root.as_path(),
+                "mine",
+                force,
+            )
+            .unwrap_err();
+
+            assert!(err.contains("not a directory"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

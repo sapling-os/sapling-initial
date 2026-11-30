@@ -18,6 +18,7 @@ index_url: https://ftp.gnu.org/gnu/gcc/
 index_match: gcc-{1}.{2}.{3}
 source_url: https://ftp.gnu.org/gnu/gcc/gcc-{1}.{2}.{3}/gcc-{1}.{2}.{3}.tar.xz
 hash: auto
+gpg: https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x13975A70E63C361C73AE69EF6EEB81F8981C74C7
 
 @prepare
 tar -xf gcc-$V.tar.xz

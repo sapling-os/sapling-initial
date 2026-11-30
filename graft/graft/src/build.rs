@@ -2,9 +2,11 @@ use crate::args::Command;
 use crate::build;
 use crate::config::RuntimeConfig;
 use crate::db::{Database, InstallReason, InstalledPackage};
-use crate::graft::{GraftFile, PackageVersion, SemanticVersion};
+use crate::graft::{GraftFile, PackageVersion, SemanticVersion, Dependency};
 use crate::pkg_fetch::{FetchOptions, VersionProvider, fetch_sources, resolve_package_version};
 use crate::ui;
+use crate::lockfile::Lockfile;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
@@ -28,6 +30,7 @@ pub fn handle_build_and_install_all_targets(
     config: &RuntimeConfig,
     install_deps: bool,
     install_pkgs: bool,
+    lock: &mut Lockfile
 ) -> Result<(), String> {
     let targets: &Vec<String> = match &config.command {
         Command::Build { targets } => Some(targets),
@@ -44,7 +47,15 @@ pub fn handle_build_and_install_all_targets(
     let mut stats = BuildStats::default();
 
     for target in targets {
-        if db.is_installed(&target) && !config.force {
+        let installed = db.get(target).ok();
+        let locked_version = lock.package(target).map(|p| p.version.clone());
+
+        let skip_before_resolution = !config.force
+            && !config.update
+            && locked_version.is_none()
+            && installed.is_some();
+
+        if skip_before_resolution {
             ui::step(format!(
                 "Skipping {target} (already installed; use --force to rebuild)"
             ));
@@ -54,22 +65,41 @@ pub fn handle_build_and_install_all_targets(
 
         let target_graft_file: GraftFile = get_graft_file_from_name(config, target)?;
 
+        let semantic_version = resolve_package_version(
+            target,
+            &target_graft_file,
+            lock,
+            config.update,
+            &mut version_provider,
+        )?;
+        lock.set_version(target, semantic_version.clone());
+
+        if !config.force
+            && installed.as_ref().map(|p| &p.version) == Some(&semantic_version)
+        {
+            ui::step(format!(
+                "Skipping {target} {semantic_version} (already installed)"
+            ));
+            stats.skipped += 1;
+            continue;
+        }
+
         let (deps_to_build, post_build_rebuilds) = if config.no_deps {
             (Vec::new(), Vec::new())
         } else {
             ui::step(format!("Resolving dependencies for {target}"));
-            let resolved =
-                crate::deps::resolve(config, &target_graft_file, &db, &mut version_provider)?;
-            let dependency_count: usize = resolved.0.iter().map(Vec::len).sum();
-
-            if dependency_count == 0 {
-                ui::substep("no dependencies to build");
-            } else {
+            let resolved = crate::deps::resolve(
+                config,
+                &target_graft_file,
+                &db,
+                lock,
+                config.update,
+                &mut version_provider,
+            )?;
                 ui::substep(format!(
-                    "{dependency_count} dependencies across {} stages",
-                    resolved.0.len()
+                    "{} dependencies across {} stages",
+                    resolved.0.iter().flatten().collect::<Vec<&Dependency>>().len(), resolved.0.len()
                 ));
-            }
 
             resolved
         };
@@ -86,14 +116,14 @@ pub fn handle_build_and_install_all_targets(
         build_and_install_dependencies(
             config,
             &mut db,
+            lock,
             &mut version_provider,
             &deps_to_build,
             "Building",
             &mut stats,
         )?;
 
-        let semantic_version =
-            resolve_package_version(&target, &target_graft_file, &mut version_provider)?;
+        // semantic_version already resolved above; remove the old call here.
         ui::step(format!("Building {target} {semantic_version}"));
         let (src_dir, output_dir) = construct_temp_env(config, &target)?;
 
@@ -103,6 +133,9 @@ pub fn handle_build_and_install_all_targets(
             config.root.as_path(),
             src_dir.as_path(),
             &FetchOptions::default(),
+            lock,
+            config.update,
+            config.force,
         )?;
 
         let v_env = version_env(&semantic_version, VERSION_PREFIX);
@@ -153,6 +186,7 @@ pub fn handle_build_and_install_all_targets(
             build_and_install_dependencies(
                 config,
                 &mut db,
+                lock,
                 &mut version_provider,
                 &post_build_rebuilds,
                 "Rebuilding",
@@ -180,6 +214,7 @@ pub fn handle_build_and_install_all_targets(
 fn build_and_install_dependencies(
     config: &RuntimeConfig,
     db: &mut Database,
+    lock: &mut Lockfile,
     version_provider: &mut dyn VersionProvider,
     build_layers: &crate::deps::BuildLayers,
     action: &str,
@@ -206,7 +241,7 @@ fn build_and_install_dependencies(
 
             let dep_graft_file = get_graft_file_from_name(config, &dep.name)?;
             let (dep_prereqs, dep_post_comp_rebuilds) =
-                crate::deps::resolve(config, &dep_graft_file, db, version_provider)?;
+                crate::deps::resolve(config, &dep_graft_file, db, lock, config.update, version_provider)?;
             if dep_prereqs.len() != 0 {
                 return Err(format!(
                     "Dependency {} has prerequisites that weren't built:\n{:?}",
@@ -224,6 +259,9 @@ fn build_and_install_dependencies(
                         config.root.as_path(),
                         src_dir.as_path(),
                         &FetchOptions::default(),
+                        lock,
+                        config.update,
+                        config.force,
                     )?;
                     semantic_version.clone()
                 }
@@ -644,10 +682,7 @@ fn run_without_bubblewrap(
     }
 }
 
-fn run_process_with_spinner(
-    command: &mut ProcessCommand,
-    label: &str,
-) -> io::Result<ExitStatus> {
+fn run_process_with_spinner(command: &mut ProcessCommand, label: &str) -> io::Result<ExitStatus> {
     ui::with_spinner(label, || {
         let mut child = command.spawn()?;
 

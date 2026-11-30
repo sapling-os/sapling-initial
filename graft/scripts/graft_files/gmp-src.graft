@@ -8,6 +8,7 @@ index_url: https://ftp.gnu.org/gnu/gmp/
 index_match: gmp-{1}.{2}.{3}.tar.xz
 source_url: https://ftp.gnu.org/gnu/gmp/gmp-{1}.{2}.{3}.tar.xz
 hash: auto
+gpg: https://keys.openpgp.org/vks/v1/by-fingerprint/343C2FF0FBEE5EC2EDBEF399F3599FF828C67298
 
 @install
 install -Dm644 gmp-$V.tar.xz "$GRAFT_DEST/usr/src/gmp.tar.xz"

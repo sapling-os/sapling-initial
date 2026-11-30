@@ -2,7 +2,7 @@ use crate::args::{Command, QueryKind};
 
 mod args;
 mod config;
-mod lock;
+mod run_lock;
 mod ui;
 
 mod graft;
@@ -18,8 +18,9 @@ mod pkg_fetch;
 
 mod build;
 mod install;
-mod remove;
 mod journal;
+mod lockfile;
+mod remove;
 
 unsafe extern "C" {
     fn geteuid() -> u32;
@@ -53,27 +54,43 @@ fn main() {
 
     ui::init(config.verbose, config.quiet);
 
-    let _lock = crate::lock::RunLock::claim(config.root.as_path());
+    let _run_lock = crate::run_lock::RunLock::claim(config.root.as_path());
 
-    let db = db::Database::open(
-        config.root.as_path(),
-        config.db_directory.as_path(),
-    );
+    let db = db::Database::open(config.root.as_path(), config.db_directory.as_path());
 
     if let Err(e) = recover::recover_interrupted_installs(&db) {
         ui::error(format!("Recovery failed: {}", e));
         std::process::exit(1);
     }
+    
+    let lock_path = config.lockfile_path.clone();
+    let mut lock = match lockfile::Lockfile::load(&lock_path) {
+        Ok(lock) => lock,
+        Err(e) => {
+            ui::error(format!("Failed to load lockfile: {}", e));
+            std::process::exit(1);
+        }
+    };
 
-    let result = match config.command {
+    let result = match &config.command {
         Command::Query(_) => query::handle_query(&config),
-        Command::Build { .. } => build::handle_build_and_install_all_targets(&config, false, false),
-        Command::Install { .. } => build::handle_build_and_install_all_targets(&config, true, true),
+        Command::Build { .. } => build::handle_build_and_install_all_targets(&config, false, false, &mut lock),
+        Command::Install { .. } => build::handle_build_and_install_all_targets(&config, true, true, &mut lock),
         Command::Remove { .. } => remove::handle_remove(&config),
         Command::Inspect { .. } => inspect::handle_inspect(&config),
         Command::Avail(_) => inspect::handle_avail(&config),
         _ => Err("Command not handled yet.".to_string()),
     };
+
+
+    if result.is_ok()
+        && matches!(&config.command, Command::Build { .. } | Command::Install { .. })
+    {
+        if let Err(e) = lock.save_atomic(&lock_path) {
+            ui::error(format!("Failed to write lockfile: {}", e));
+            std::process::exit(1);
+        }
+    }
 
     match result {
         Ok(()) => {}

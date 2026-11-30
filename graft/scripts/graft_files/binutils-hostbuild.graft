@@ -11,6 +11,8 @@ index_match: binutils-{1}.{2}.{3}.tar.xz
 source_url: https://sourceware.org/pub/binutils/releases/binutils-{1}.{2}.{3}.tar.xz
 hash: auto
 hash_algorithm: sha512
+hash_url: https://sourceware.org/pub/binutils/releases/sha512.sum
+hash_match: binutils-{1}.{2}.{3}.tar.xz
 
 @makedeps
 ; builds using bootsprapped tools, no tracked dependencies

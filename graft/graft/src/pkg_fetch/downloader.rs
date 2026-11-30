@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::os::unix::fs::PermissionsExt;
 
-use crate::graft::{
-    Checksum, GitRef, GraftFile, HashAlgorithm, PackageVersion, SemanticVersion, Source,
-    SourceScheme,
-};
+use crate::graft::*;
 use crate::pkg_fetch::VersionProvider;
 use crate::ui;
+use crate::lockfile::{LockedHash, LockedKind, LockedSource, Lockfile};
+
 
 #[derive(Debug, Clone)]
 pub struct FetchOptions {
@@ -48,12 +48,27 @@ enum GitCheckout {
     Commit(String),
 }
 
+#[derive(Debug, Clone)]
+enum ExpectedHash {
+    Verify(LockedHash),
+    TrustFirstUse(HashAlgorithm),
+    VerifyTarballSig {
+        algorithm: HashAlgorithm,
+        sig_urls: Vec<String>,
+        gpg: String,
+        allow_trust_first_use: bool,
+    }
+}
+
 pub fn fetch_sources(
     pkg: &GraftFile,
     version: &SemanticVersion,
     root_dir: &Path,
     destination: &Path,
     options: &FetchOptions,
+    lock: &mut Lockfile,
+    update: bool,
+    force: bool,
 ) -> Result<Vec<FetchedSource>, String> {
     fs::create_dir_all(destination).map_err(|error| {
         format!(
@@ -82,31 +97,14 @@ pub fn fetch_sources(
             root_dir,
             destination,
             options,
+            &pkg.metadata.name,
+            lock,
+            update,
+            force,
         )?);
     }
 
     Ok(fetched)
-}
-
-pub fn resolve_package_version(
-    package: &str,
-    pkg: &GraftFile,
-    versions: &mut dyn VersionProvider,
-) -> Result<SemanticVersion, String> {
-    let constraint = pkg.metadata.version.clone();
-
-    if let Some(version) = exact_version(&constraint) {
-        return Ok(version);
-    }
-
-    let mut candidates = versions.available_versions(package, &pkg.sources)?;
-    candidates.retain(|candidate| constraint.contains(candidate));
-    candidates.sort();
-    candidates.dedup();
-
-    candidates
-        .pop()
-        .ok_or_else(|| format!("no version of '{}' satisfies {:?}", package, constraint))
 }
 
 fn exact_version(version: &PackageVersion) -> Option<SemanticVersion> {
@@ -124,34 +122,97 @@ fn fetch_source(
     root_dir: &Path,
     destination: &Path,
     options: &FetchOptions,
+    package: &str,
+    lock: &mut Lockfile,
+    update: bool,
+    force: bool,
 ) -> Result<FetchedSource, String> {
+    let locked = lock.source(package, version, index).cloned();
+
     match source.source_url.scheme {
         SourceScheme::Http | SourceScheme::File => {
             let (url, raw_filename) = prepare_http_source(source, version, options)?;
             let filename = sanitize_filename(&raw_filename)?;
-            let (path, computed_hash) =
-                fetch_http_file(index, &url, &filename, source, destination, options)?;
+
+            let expected = resolve_expected_hash(
+                source, &url, &filename, version, locked.as_ref(), update, force, options,
+            )?;
+
+            let (path, hash) = fetch_http_file(
+                index,
+                &url,
+                &filename,
+                destination,
+                options,
+                expected.as_ref(),
+            )?;
+
+            let kind = match source.source_url.scheme {
+                SourceScheme::Http => LockedKind::Http,
+                _ => LockedKind::File,
+            };
+
+            lock.set_source(
+                package,
+                index,
+                LockedSource {
+                    kind,
+                    url,
+                    hash,
+                    commit: None,
+                },
+            )?;
 
             Ok(FetchedSource {
                 index,
                 path,
                 kind: FetchedKind::File,
-                computed_hash,
+                computed_hash: None,
             })
         }
         SourceScheme::Git => {
             let url = expand_template(&source.source_url.url, version)?;
-            let checkout = checkout_from_git_ref(source.source_url.git_ref.as_ref(), version)?;
+            let locked_commit = if update {
+                None
+            } else {
+                locked.as_ref().and_then(|l| l.commit.clone())
+            };
+
+            let checkout = match locked_commit.as_deref() {
+                Some(commit) => Some(GitCheckout::Commit(commit.to_string())),
+                None => checkout_from_git_ref(source.source_url.git_ref.as_ref(), version)?,
+            };
+
             let repo_name = repo_name(&url);
             let dir_name = sanitize_filename(&format!("{}-{}", repo_name, version))?;
             let path = clone_git(index, &url, checkout.as_ref(), &dir_name, destination)?;
-            let computed_hash = verify_directory_hash(source.hash.as_ref())?;
+
+            let head = git_head(&path)?;
+            if let Some(expected) = locked_commit {
+                if !head.eq_ignore_ascii_case(&expected) {
+                    return Err(format!(
+                        "git source '{}' resolved to commit {}, but the lockfile pins {}",
+                        url, head, expected
+                    ));
+                }
+            }
+
+            lock.set_source(
+                package,
+                index,
+                LockedSource {
+                    kind: LockedKind::Git,
+                    url,
+                    hash: None,
+                    commit: Some(head),
+                },
+            )?;
 
             Ok(FetchedSource {
                 index,
                 path,
                 kind: FetchedKind::Directory,
-                computed_hash,
+                computed_hash: None,
             })
         }
         SourceScheme::Local => {
@@ -166,14 +227,52 @@ fn fetch_source(
                     )
                 })?;
             let filename = sanitize_filename(filename)?;
-            let (path, computed_hash) =
-                copy_local_file(index, &source_path, &filename, source, destination, options)?;
+
+            let expected = match &source.hash {
+                Some(Checksum::Explicit { algorithm, value }) => {
+                    Some(ExpectedHash::Verify(LockedHash {
+                        algorithm: *algorithm,
+                        value: value.to_ascii_lowercase(),
+                    }))
+                }
+                Some(Checksum::Auto { algorithm }) => {
+                    let algorithm = (*algorithm).unwrap_or_default();
+                    match locked.as_ref().and_then(|l| l.hash.clone()) {
+                        Some(hash) if !update => Some(ExpectedHash::Verify(hash)),
+                        _ => Some(ExpectedHash::TrustFirstUse(algorithm)),
+                    }
+                }
+                None => locked
+                    .as_ref()
+                    .and_then(|l| l.hash.clone())
+                    .map(ExpectedHash::Verify),
+            };
+
+            let (path, hash) = copy_local_file(
+                index,
+                &source_path,
+                &filename,
+                destination,
+                options,
+                expected.as_ref(),
+            )?;
+
+            lock.set_source(
+                package,
+                index,
+                LockedSource {
+                    kind: LockedKind::Local,
+                    url: source.source_url.url.clone(),
+                    hash,
+                    commit: None,
+                },
+            )?;
 
             Ok(FetchedSource {
                 index,
                 path,
                 kind: FetchedKind::File,
-                computed_hash,
+                computed_hash: None,
             })
         }
     }
@@ -238,17 +337,17 @@ fn fetch_http_file(
     index: usize,
     url: &str,
     filename: &str,
-    source: &Source,
     destination: &Path,
     options: &FetchOptions,
-) -> Result<(PathBuf, Option<String>), String> {
+    expected: Option<&ExpectedHash>,
+) -> Result<(PathBuf, Option<LockedHash>), String> {
     let final_path = destination.join(filename);
 
     if final_path.is_file() {
-        if let Some(checksum) = source.hash.as_ref() {
-            if let Ok(hash) = verify_file_checksum(final_path.as_path(), Some(checksum), options) {
+        if let Some(expected) = expected {
+            if let Ok(hash) = finalize_expected_hash(final_path.as_path(), expected, destination, index, options) {
                 ui::substep(format!("Using cached {filename}"));
-                return Ok((final_path, hash));
+                return Ok((final_path, Some(hash)));
             }
         }
     }
@@ -274,18 +373,16 @@ fn fetch_http_file(
         .unwrap_or(0);
     progress.finish(bytes);
 
-    if source.hash.is_some() && options.verify_hashes {
-        ui::detail(format!("Verifying checksum for {filename}"));
-    }
-
-    let computed_hash =
-        match verify_file_checksum(temp_path.as_path(), source.hash.as_ref(), options) {
-            Ok(hash) => hash,
+    let hash = match expected {
+        Some(expected) => match finalize_expected_hash(temp_path.as_path(), expected, destination, index, options) {
+            Ok(hash) => Some(hash),
             Err(error) => {
                 let _ = fs::remove_file(&temp_path);
                 return Err(error);
             }
-        };
+        },
+        None => None,
+    };
 
     if final_path.exists() {
         fs::remove_file(&final_path).map_err(|error| {
@@ -306,17 +403,17 @@ fn fetch_http_file(
         )
     })?;
 
-    Ok((final_path, computed_hash))
+    Ok((final_path, hash))
 }
 
 fn copy_local_file(
     index: usize,
     source_path: &Path,
     filename: &str,
-    source: &Source,
     destination: &Path,
     options: &FetchOptions,
-) -> Result<(PathBuf, Option<String>), String> {
+    expected: Option<&ExpectedHash>,
+) -> Result<(PathBuf, Option<LockedHash>), String> {
     if !source_path.is_file() {
         return Err(format!(
             "local source '{}' is not a regular file",
@@ -327,10 +424,10 @@ fn copy_local_file(
     let final_path = destination.join(filename);
 
     if final_path.is_file() {
-        if let Some(checksum) = source.hash.as_ref() {
-            if let Ok(hash) = verify_file_checksum(final_path.as_path(), Some(checksum), options) {
+        if let Some(expected) = expected {
+            if let Ok(hash) = verify_expected_hash(final_path.as_path(), expected, options) {
                 ui::substep(format!("Using cached {filename}"));
-                return Ok((final_path, hash));
+                return Ok((final_path, Some(hash)));
             }
         }
     }
@@ -350,14 +447,16 @@ fn copy_local_file(
         )
     })?;
 
-    let computed_hash =
-        match verify_file_checksum(temp_path.as_path(), source.hash.as_ref(), options) {
-            Ok(hash) => hash,
+    let hash = match expected {
+        Some(expected) => match verify_expected_hash(temp_path.as_path(), expected, options) {
+            Ok(hash) => Some(hash),
             Err(error) => {
                 let _ = fs::remove_file(&temp_path);
                 return Err(error);
             }
-        };
+        },
+        None => None,
+    };
 
     if final_path.exists() {
         fs::remove_file(&final_path).map_err(|error| {
@@ -383,7 +482,7 @@ fn copy_local_file(
         ui::fmt_duration(started.elapsed())
     ));
 
-    Ok((final_path, computed_hash))
+    Ok((final_path, hash))
 }
 
 fn checkout_from_git_ref(
@@ -414,8 +513,24 @@ fn clone_git(
     let final_path = destination.join(dir_name);
 
     if final_path.exists() {
-        ui::substep(format!("Using cached {dir_name}"));
-        return Ok(final_path);
+        if let Some(GitCheckout::Commit(commit)) = checkout {
+            let head = git_head(final_path.as_path())?;
+            if !head.eq_ignore_ascii_case(commit) {
+                fs::remove_dir_all(&final_path).map_err(|e| {
+                    format!(
+                        "failed to discard stale git checkout '{}': {}",
+                        final_path.display(),
+                        e
+                    )
+                })?;
+            } else {
+                ui::substep(format!("Using cached {dir_name}"));
+                return Ok(final_path);
+            }
+        } else {
+            ui::substep(format!("Using cached {dir_name}"));
+            return Ok(final_path);
+        }
     }
 
     let started = Instant::now();
@@ -513,6 +628,17 @@ fn clone_git(
 
     Ok(final_path)
 }
+
+fn git_head(path: &Path) -> Result<String, String> {
+    let output = run_git(&[
+        OsString::from("-C"),
+        path.as_os_str().to_os_string(),
+        OsString::from("rev-parse"),
+        OsString::from("HEAD"),
+    ])?;
+    Ok(output.trim().to_string())
+}
+
 
 fn local_source_path(raw: &str, root_dir: &Path) -> Result<PathBuf, String> {
     if raw.is_empty() {
@@ -1022,3 +1148,544 @@ fn wildcard_match_inner(
         }
     }
 }
+
+pub fn resolve_package_version(
+    package: &str,
+    pkg: &GraftFile,
+    lock: &Lockfile,
+    update: bool,
+    versions: &mut dyn VersionProvider,
+) -> Result<SemanticVersion, String> {
+    let constraint = pkg.metadata.version.clone();
+
+    if !update {
+        if let Some(locked) = lock.package(package) {
+            if constraint.contains(&locked.version) {
+                return Ok(locked.version.clone());
+            }
+            return Err(format!(
+                "locked version {} of '{}' no longer satisfies {:?}; run `graft --update` to re-resolve",
+                locked.version, package, constraint
+            ));
+        }
+    }
+
+    resolve_available_version(package, &pkg.sources, &constraint, versions)
+}
+
+pub fn resolve_available_version(
+    package: &str,
+    sources: &[Source],
+    constraint: &PackageVersion,
+    versions: &mut dyn VersionProvider,
+) -> Result<SemanticVersion, String> {
+    if let Some(version) = exact_version(constraint) {
+        return Ok(version);
+    }
+
+    let mut candidates = versions.available_versions(package, sources)?;
+    candidates.retain(|candidate| constraint.contains(candidate));
+    candidates.sort();
+    candidates.dedup();
+
+    candidates
+        .pop()
+        .ok_or_else(|| format!("no version of '{}' satisfies {:?}", package, constraint))
+}
+
+fn resolve_expected_hash(
+    source: &Source,
+    url: &str,
+    filename: &str,
+    version: &SemanticVersion,
+    locked: Option<&LockedSource>,
+    update: bool,
+    force: bool,
+    options: &FetchOptions,
+) -> Result<Option<ExpectedHash>, String> {
+    let checksum = match &source.hash {
+        None => {
+            return Ok(locked
+                .and_then(|l| l.hash.clone())
+                .map(ExpectedHash::Verify));
+        }
+        Some(checksum) => checksum,
+    };
+
+    match checksum {
+        Checksum::Explicit { algorithm, value } => Ok(Some(ExpectedHash::Verify(LockedHash {
+            algorithm: *algorithm,
+            value: value.to_ascii_lowercase(),
+        }))),
+        Checksum::Auto { algorithm } => {
+            let algorithm = (*algorithm).unwrap_or_default();
+
+            if !update {
+                if let Some(hash) = locked.and_then(|l| l.hash.clone()) {
+                    return Ok(Some(ExpectedHash::Verify(hash)));
+                }
+            }
+
+            match discover_upstream_hash(source, url, filename, version, algorithm, options)? {
+                Some(hash) => Ok(Some(ExpectedHash::Verify(hash))),
+                None => {
+                    if let Some(gpg) = &source.gpg {
+                        Ok(Some(ExpectedHash::VerifyTarballSig {
+                            algorithm,
+                            sig_urls: vec![format!("{}.sig", url), format!("{}.asc", url)],
+                            gpg: gpg.clone(),
+                            allow_trust_first_use: force,
+                        }))
+                    } else if force {
+                        ui::warn(format!(
+                            "no upstream hash found for {filename}; pinning the local hash because --force is set (trust-on-first-use)"
+                        ));
+                        Ok(Some(ExpectedHash::TrustFirstUse(algorithm)))
+                    } else {
+                        Err(format!(
+                            "no upstream hash found for '{filename}'; add `hash_url` to the @source block or pass --force to trust the first download"
+                        ))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn discover_upstream_hash(
+    source: &Source,
+    url: &str,
+    filename: &str,
+    version: &SemanticVersion,
+    algorithm: HashAlgorithm,
+    options: &FetchOptions,
+) -> Result<Option<LockedHash>, String> {
+    for candidate in hash_candidates(source, url, version, algorithm) {
+        let body = match fetch_http_text(&candidate, options) {
+            Ok(body) => body,
+            Err(_) => continue,
+        };
+
+        let body = if let Some(gpg) = &source.gpg {
+            match verify_signed_manifest(&candidate, &body, gpg, options) {
+                Ok(verified) => verified,
+                Err(error) => {
+                    ui::warn(format!(
+                        "ignoring checksum manifest '{}': {}",
+                        candidate, error
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            body
+        };
+
+        let match_name = match &source.hash_match {
+            Some(template) => expand_template(template, version)?,
+            None => filename.to_string(),
+        };
+        if let Some(value) = extract_hash(&body, algorithm, &match_name) {
+            return Ok(Some(LockedHash { algorithm, value }));
+        }
+    }
+
+    Ok(None)
+}
+
+fn hash_candidates(
+    source: &Source,
+    url: &str,
+    version: &SemanticVersion,
+    algorithm: HashAlgorithm,
+) -> Vec<String> {
+    if let Some(template) = &source.hash_url {
+        if let Ok(expanded) = expand_template(template, version) {
+            return vec![expanded];
+        }
+    }
+
+    let (suffix, manifests): (&str, &[&str]) = match algorithm {
+        HashAlgorithm::Sha256 => (
+            "sha256",
+            &["SHA256SUMS", "SHA256SUMS.txt", "sha256sums.txt", "checksums.txt"],
+        ),
+        HashAlgorithm::Sha512 => (
+            "sha512",
+            &["SHA512SUMS", "SHA512SUMS.txt", "sha512sums.txt"],
+        ),
+        HashAlgorithm::Blake3 => ("b3", &["B3SUMS", "b3sums.txt"]),
+    };
+
+    let mut candidates = Vec::new();
+
+    if !url.contains('?') {
+        candidates.push(format!("{}.{}", url, suffix));
+    }
+
+    if let Some((base, _)) = url.rsplit_once('/') {
+        let base = format!("{}/", base);
+        for manifest in manifests {
+            candidates.push(format!("{}{}", base, manifest));
+        }
+    }
+
+    candidates
+}
+
+fn extract_hash(manifest: &str, algorithm: HashAlgorithm, filename: &str) -> Option<String> {
+    let expected_len = match algorithm {
+        HashAlgorithm::Sha256 => 64,
+        HashAlgorithm::Sha512 => 128,
+        HashAlgorithm::Blake3 => 64,
+    };
+
+    let is_hex = |s: &str| s.len() == expected_len && s.bytes().all(|b| b.is_ascii_hexdigit());
+    let matches_name = |candidate: &str| {
+        if filename.contains('*') || filename.contains('?') {
+            wildcard_match(filename, candidate)
+        } else {
+            candidate == filename
+        }
+    };
+
+    for line in manifest.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+
+        // GNU: <hex>  <file>  or  <hex> *<file>
+        let mut parts = line.split_whitespace();
+        if let (Some(first), Some(second)) = (parts.next(), parts.next()) {
+            if is_hex(first) && matches_name(second.trim_start_matches('*')) {
+                return Some(first.to_ascii_lowercase());
+            }
+        }
+
+        // BSD: SHA256 (file) = <hex>
+        if let Some((name_part, hash_part)) = line.rsplit_once('=') {
+            let hash = hash_part.trim();
+            let name = name_part
+                .trim()
+                .rsplit_once('(')
+                .and_then(|(_, rest)| rest.strip_suffix(')'))
+                .map(str::trim)
+                .unwrap_or("");
+
+            if is_hex(hash) && matches_name(name) {
+                return Some(hash.to_ascii_lowercase());
+            }
+        }
+
+        // Bare hash file.
+        if is_hex(line) {
+            return Some(line.to_ascii_lowercase());
+        }
+    }
+
+    None
+}
+
+fn verify_signed_manifest(
+    manifest_url: &str,
+    body: &str,
+    gpg: &str,
+    options: &FetchOptions,
+) -> Result<String, String> {
+    let ctx = GpgContext::new(gpg, options)?;
+    let manifest_path = ctx.work.join("manifest");
+    fs::write(&manifest_path, body).map_err(|e| e.to_string())?;
+
+    if body.starts_with("-----BEGIN PGP SIGNED MESSAGE-----") {
+        ctx.verify_signed(&manifest_path)?;
+        Ok(sign_payload(body))
+    } else {
+        let sig_path = ctx.work.join("manifest.asc");
+        let signature = fetch_http_text(&format!("{}.asc", manifest_url), options)?;
+        fs::write(&sig_path, signature).map_err(|e| e.to_string())?;
+        ctx.verify_detached(&sig_path, &manifest_path)?;
+        Ok(body.to_string())
+    }
+}
+
+fn check_gpg_status(output: &std::process::Output, expected: &str) -> Result<(), String> {
+    if !output.status.success() {
+        return Err(format!(
+            "gpg verification failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    if expected.starts_with("http://") || expected.starts_with("https://") {
+        return Ok(());
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let fingerprints: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("[GNUPG:] VALIDSIG "))
+        .flat_map(|rest| rest.split_whitespace())
+        .filter(|token| token.len() == 40 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+        .collect();
+
+    if fingerprints
+        .iter()
+        .any(|fpr| fpr.eq_ignore_ascii_case(expected))
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "signature fingerprint(s) {:?} do not match expected {}",
+            fingerprints, expected
+        ))
+    }
+}
+
+
+fn sign_payload(body: &str) -> String {
+    let mut payload = String::new();
+    let mut in_payload = false;
+
+    for line in body.lines() {
+        if line.starts_with("-----BEGIN PGP SIGNATURE-----") {
+            break;
+        }
+        if in_payload {
+            payload.push_str(line.trim_end_matches('\r'));
+            payload.push('\n');
+        } else if line.trim().is_empty() {
+            in_payload = true;
+        }
+    }
+
+    payload
+}
+
+fn download_to_path(url: &str, path: &Path, options: &FetchOptions) -> Result<(), String> {
+    run_command(
+        "curl",
+        &[
+            OsString::from("-fsSL"),
+            OsString::from("--proto"),
+            OsString::from("=http,https"),
+            OsString::from("--proto-redir"),
+            OsString::from("=http,https"),
+            OsString::from("--connect-timeout"),
+            OsString::from("30"),
+            OsString::from("--max-time"),
+            OsString::from(options.timeout_secs.to_string()),
+            OsString::from("-o"),
+            path.as_os_str().to_os_string(),
+            OsString::from("--"),
+            OsString::from(url),
+        ],
+        &[],
+    )?;
+    Ok(())
+}
+
+fn verify_expected_hash(
+    path: &Path,
+    expected: &ExpectedHash,
+    options: &FetchOptions,
+) -> Result<LockedHash, String> {
+    match expected {
+        ExpectedHash::Verify(locked) => {
+            let actual = compute_hash(path, locked.algorithm)?;
+
+            if options.verify_hashes && !actual.eq_ignore_ascii_case(&locked.value) {
+                return Err(format!(
+                    "checksum mismatch for '{}': expected {}, got {}",
+                    path.display(),
+                    locked.value,
+                    actual
+                ));
+            }
+
+            Ok(LockedHash {
+                algorithm: locked.algorithm,
+                value: actual,
+            })
+        }
+        ExpectedHash::TrustFirstUse(algorithm) => Ok(LockedHash {
+            algorithm: *algorithm,
+            value: compute_hash(path, *algorithm)?,
+        }),
+        ExpectedHash::VerifyTarballSig { .. } => Err(
+            "detached signature verification is not supported for local sources".to_string(),
+        ),
+    }
+}
+
+fn finalize_expected_hash(
+    path: &Path,
+    expected: &ExpectedHash,
+    destination: &Path,
+    index: usize,
+    options: &FetchOptions,
+) -> Result<LockedHash, String> {
+    match expected {
+        ExpectedHash::Verify(_) | ExpectedHash::TrustFirstUse(_) => {
+            verify_expected_hash(path, expected, options)
+        }
+        ExpectedHash::VerifyTarballSig {
+            algorithm,
+            sig_urls,
+            gpg,
+            allow_trust_first_use: allow_tofu,
+        } => {
+            match download_first_signature(sig_urls, destination, index, options)? {
+                Some(sig_path) => {
+                    let result = verify_detached_signature(&sig_path, path, gpg, options);
+                    let _ = fs::remove_file(&sig_path);
+                    result?;
+
+                    Ok(LockedHash {
+                        algorithm: *algorithm,
+                        value: compute_hash(path, *algorithm)?,
+                    })
+                }
+                None if *allow_tofu => {
+                    ui::warn(format!(
+                        "no signature found at {:?}; pinning the local hash because --force is set (trust-on-first-use)",
+                        sig_urls
+                    ));
+                    Ok(LockedHash {
+                        algorithm: *algorithm,
+                        value: compute_hash(path, *algorithm)?,
+                    })
+                }
+                None => Err(format!(
+                    "no signature found at {:?}; provide `gpg`/`hash_url` or pass --force to trust the first download",
+                    sig_urls
+                )),
+            }
+        }
+    }
+}
+
+fn download_first_signature(
+    sig_urls: &[String],
+    destination: &Path,
+    index: usize,
+    options: &FetchOptions,
+) -> Result<Option<PathBuf>, String> {
+    for (attempt, url) in sig_urls.iter().enumerate() {
+        let path = destination.join(format!(
+            ".graft-sig-{}-{}-{}.part",
+            std::process::id(),
+            index,
+            attempt
+        ));
+
+        if download_to_path(url, path.as_path(), options).is_ok() {
+            return Ok(Some(path));
+        }
+
+        let _ = fs::remove_file(&path);
+    }
+
+    Ok(None)
+}
+
+// GPG
+
+struct GpgContext {
+    work: PathBuf,
+    home: Option<PathBuf>,
+    expected: String,
+}
+
+impl GpgContext {
+    fn new(gpg: &str, options: &FetchOptions) -> Result<Self, String> {
+        let work = std::env::temp_dir().join(format!(
+            "graft-gpg-{}-{}",
+            std::process::id(),
+            crate::db::now_unix()
+        ));
+        fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+
+        let mut home = None;
+
+        if gpg.starts_with("http://") || gpg.starts_with("https://") {
+            let h = work.join("home");
+            fs::create_dir_all(&h).map_err(|e| e.to_string())?;
+            fs::set_permissions(&h, fs::Permissions::from_mode(0o700))
+                .map_err(|e| e.to_string())?;
+
+            let key = work.join("key.asc");
+            download_to_path(gpg, &key, options)?;
+            run_command(
+                "gpg",
+                &[
+                    OsString::from("--homedir"),
+                    h.as_os_str().to_os_string(),
+                    OsString::from("--batch"),
+                    OsString::from("--import"),
+                    key.as_os_str().to_os_string(),
+                ],
+                &[],
+            )?;
+
+            home = Some(h);
+        }
+
+        Ok(Self {
+            work,
+            home,
+            expected: gpg.to_string(),
+        })
+    }
+
+    fn verify_detached(&self, sig: &Path, data: &Path) -> Result<(), String> {
+        let output = self
+            .command()
+            .arg("--verify")
+            .arg(sig)
+            .arg(data)
+            .output()
+            .map_err(|e| format!("failed to run gpg: {}", e))?;
+        check_gpg_status(&output, &self.expected)
+    }
+
+    fn verify_signed(&self, manifest: &Path) -> Result<(), String> {
+        let output = self
+            .command()
+            .arg("--verify")
+            .arg(manifest)
+            .output()
+            .map_err(|e| format!("failed to run gpg: {}", e))?;
+        check_gpg_status(&output, &self.expected)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new("gpg");
+        command
+            .arg("--batch")
+            .arg("--no-tty")
+            .arg("--status-fd")
+            .arg("1");
+        if let Some(home) = &self.home {
+            command.arg("--homedir").arg(home);
+        }
+        command
+    }
+}
+
+impl Drop for GpgContext {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.work);
+    }
+}
+
+fn verify_detached_signature(
+    sig_path: &Path,
+    data_path: &Path,
+    gpg: &str,
+    options: &FetchOptions,
+) -> Result<(), String> {
+    let ctx = GpgContext::new(gpg, options)?;
+    ctx.verify_detached(sig_path, data_path)
+}
+

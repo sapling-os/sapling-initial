@@ -1,8 +1,8 @@
+use crate::db::*;
+use crate::install::sync_dir;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
-use crate::db::*;
-use crate::install::sync_dir;
 
 pub struct Journal {
     file: File,

@@ -7,6 +7,7 @@ use std::process;
 pub struct Config {
     pub force: bool,
     pub no_deps: bool,
+    pub update: bool,
     pub command: Command,
     pub root: Option<PathBuf>,
     pub graft_directory: Option<PathBuf>,
@@ -65,6 +66,7 @@ pub fn parse() -> Result<Config, String> {
     let mut graft_directory: Option<PathBuf> = None;
     let mut verbose: bool = false;
     let mut quiet: bool = false;
+    let mut update: bool = false;
     let mut end_of_flags = false;
 
     while let Some(arg) = args.next() {
@@ -89,6 +91,9 @@ pub fn parse() -> Result<Config, String> {
             }
             "-v" | "--verbose" => {
                 verbose = true;
+            }
+            "-u" | "--update" => {
+                update = true;
             }
             "-q" | "--quiet" => quiet = true,
             "-f" | "--force" => force = true,
@@ -194,6 +199,7 @@ pub fn parse() -> Result<Config, String> {
         root,
         force,
         no_deps,
+        update,
         command,
         graft_directory,
         verbose,

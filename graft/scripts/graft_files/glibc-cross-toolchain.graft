@@ -17,12 +17,15 @@ index_url: https://ftp.gnu.org/gnu/libc/
 index_match: glibc-{1}.{2}.tar.xz
 source_url: https://ftpmirror.gnu.org/glibc/glibc-{1}.{2}.tar.xz
 hash: auto
+gpg: https://keys.openpgp.org/vks/v1/by-fingerprint/35B17DF5752577CA0C541CEB94BFDF4484AD142F
 
 @source
 source_url: file+https://www.linuxfromscratch.org/patches/lfs/13.1/glibc-fhs-1.patch
+hash: 643552db030e2f2d7ffde4f558e0f5f83d3fabf34a2e0e56ebdb49750ac27b0d
 
 @source
 source_url: file+https://www.linuxfromscratch.org/patches/lfs/13.1/glibc-2.44-upstream_fixes-1.patch
+hash: 500567ff0a22e295bfe3b55e9b397796f71a19f01e1ff7fb29c9189482ee1809
 
 @prepare
 if [ ! -e /lib64/ld-linux-x86-64.so.2 ] && [ -e /host/lib/ld-linux-x86-64.so.2 ]; then

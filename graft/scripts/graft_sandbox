@@ -278,7 +278,7 @@ HOST_TOOLS=(
     readelf strings size make ldconfig diff cmp patch file m4 bison flex strace
     perl python3 makeinfo install-info pkg-config autoconf automake anlocal execve
     tar gzip gunzip zcat bzip2 bunzip2 bzcat xz unxz zstd unzstd locale localedef locale-gen
-    sha256sum sha512sum md5sum tput clear ping bwrap hx which curl git install sysctl
+    sha256sum sha512sum md5sum tput clear ping bwrap hx which curl git gpg gpg-agent gpgconf gpgv install sysctl
 )
 
 LOOKUP_PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
@@ -299,6 +299,13 @@ for tool in "${HOST_TOOLS[@]}"; do
         cc|gcc|g++|c++|cpp|python3|file|bison)
             touch "$HOST_LIBEXEC_DIR/$tool"
             BWRAP_HOST_ARGS+=("--ro-bind" "$tool_real" "/host/libexec/$tool")
+            ;;
+        gpg|gpg-agent|gpgconf|gpgv)
+            touch "$HOST_BIN_DIR/$tool"
+            BWRAP_HOST_ARGS+=(
+                "--ro-bind" "$tool_real" "/host/bin/$tool"
+                "--ro-bind" "$tool_real" "/usr/bin/$tool"
+            )
             ;;
         *)
             touch "$HOST_BIN_DIR/$tool"

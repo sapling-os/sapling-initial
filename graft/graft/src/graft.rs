@@ -1,3 +1,4 @@
+use core::option::Option::None;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
@@ -34,6 +35,8 @@ pub struct Source {
     pub source_match: Option<String>, // optional filename template when source_url is a directory
     pub gpg: Option<String>,          // GPG key fingerprint or key URL
     pub hash: Option<Checksum>, // None when source_url is git+ (pinned by commit hash in lockfile)
+    pub hash_url: Option<String>,
+    pub hash_match: Option<String>
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1003,6 +1006,8 @@ struct SourceBuilder {
     gpg: Option<String>,
     raw_hash: Option<(String, usize)>,
     hash_algorithm: Option<(HashAlgorithm, usize)>,
+    hash_url: Option<String>,
+    hash_match: Option<String>,
 }
 
 impl SourceBuilder {
@@ -1016,6 +1021,8 @@ impl SourceBuilder {
             gpg: None,
             raw_hash: None,
             hash_algorithm: None,
+            hash_url: None,
+            hash_match: None
         }
     }
 
@@ -1088,6 +1095,24 @@ impl SourceBuilder {
                 let algo = parse_hash_algorithm(val, line_num)?;
                 self.hash_algorithm = Some((algo, line_num));
             }
+            "hash_url" => {
+                if self.hash_url.is_some() {
+                    return Err(ParseError::at_line(line_num, "duplicate `hash_url` field"));
+                }
+                if val.is_empty() {
+                    return Err(ParseError::at_line(line_num, "`hash_url` cannot be empty"));
+                }
+                self.hash_url = Some(val.to_string());
+            }
+            "hash_match" => {
+                if self.hash_match.is_some() {
+                    return Err(ParseError::at_line(line_num, "duplicate `hash_match` field"));
+                }
+                if val.is_empty() {
+                    return Err(ParseError::at_line(line_num, "`hash_match` cannot be empty"));
+                }
+                self.hash_match = Some(val.to_string());
+            }
             _ => {
                 return Err(ParseError::at_line(
                     line_num,
@@ -1154,6 +1179,15 @@ impl SourceBuilder {
             }
         };
 
+        if (self.hash_url.is_some() || self.hash_match.is_some())
+            && !matches!(&hash, Some(Checksum::Auto { .. }))
+        {
+            return Err(ParseError::at_line(
+                self.start_line,
+                "`hash_url`/`hash_match` require `hash: auto`",
+            ));
+        }
+
         Ok(Source {
             index_url: self.index_url,
             index_match: self.index_match,
@@ -1161,6 +1195,8 @@ impl SourceBuilder {
             source_match: self.source_match,
             gpg: self.gpg,
             hash,
+            hash_url: self.hash_url,
+            hash_match: self.hash_match
         })
     }
 }
@@ -1273,9 +1309,7 @@ fn parse_source_uri(raw: &str, line_num: usize) -> Result<SourceUri, ParseError>
     })
 }
 
-// ---------------------------------------------------------------------------
 // Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -1431,6 +1465,9 @@ make DESTDIR="$GRAFT_DEST" install
                 hash: Some(Checksum::Auto {
                     algorithm: Some(HashAlgorithm::Sha512),
                 }),
+                
+                hash_url: None,
+                hash_match: None
             }]
         );
 
@@ -1553,6 +1590,9 @@ make DESTDIR="$GRAFT_DEST" install
                 source_match: None,
                 gpg: Some("325F650C4C2B6AD58807327A3602B07F55D0C732".to_string()),
                 hash: Some(Checksum::Auto { algorithm: None }),
+
+                hash_url: None,
+                hash_match: None
             }]
         );
     }
@@ -1595,6 +1635,9 @@ install -Dm755 target/release/cool-tool "$GRAFT_DEST/usr/bin/cool-tool"
                 source_match: None,
                 gpg: None,
                 hash: None,
+
+                hash_url: None,
+                hash_match: None
             }]
         );
     }
@@ -1650,6 +1693,9 @@ make PREFIX=/usr DESTDIR="$GRAFT_DEST" install
                         value: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
                             .to_string(),
                     }),
+
+                    hash_url: None,
+                    hash_match: None
                 },
                 Source {
                     index_url: None,
@@ -1666,6 +1712,9 @@ make PREFIX=/usr DESTDIR="$GRAFT_DEST" install
                         value: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"
                             .to_string(),
                     }),
+
+                    hash_url: None,
+                    hash_match: None
                 },
             ]
         );

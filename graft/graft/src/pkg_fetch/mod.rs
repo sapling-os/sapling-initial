@@ -5,7 +5,7 @@ pub use network_version_provider::NetworkVersionProvider;
 
 mod downloader;
 pub use downloader::{
-    FetchOptions, FetchedKind, FetchedSource, fetch_sources, resolve_package_version,
+    FetchOptions, FetchedKind, FetchedSource, fetch_sources, resolve_package_version, resolve_available_version
 };
 
 // I did it this way to make tests easier to write in the future.

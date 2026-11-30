@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-
 use crate::build::get_graft_file_from_name;
 use crate::config::RuntimeConfig;
 use crate::db::Database;
 use crate::graft::{Dependency, GraftFile, PackageVersion, SemanticVersion, Source};
-use crate::pkg_fetch::VersionProvider;
+use crate::pkg_fetch::{VersionProvider, resolve_available_version};
+use crate::lockfile::Lockfile;
 
 pub type BuildLayers = Vec<Vec<Dependency>>;
 
@@ -59,13 +59,15 @@ pub fn resolve(
     config: &RuntimeConfig,
     target: &GraftFile,
     db: &Database,
+    lock: &mut Lockfile,
+    update: bool,
     versions: &mut dyn VersionProvider,
 ) -> Result<(BuildLayers, BuildLayers), String> {
     let mut active: BTreeSet<MappingKey> = BTreeSet::new();
 
     let (graph, build_set) = loop {
         let mut graph = discover(config, target, &active)?;
-        resolve_versions(&mut graph, db, config.force, versions)?;
+        resolve_versions(&mut graph, db, lock, update, versions)?;
         let build_set = compute_build_set(&graph);
 
         let mut changed = false;
@@ -275,7 +277,8 @@ fn enqueue_recipe_deps(
 fn resolve_versions(
     graph: &mut Graph,
     db: &Database,
-    force: bool,
+    lock: &mut Lockfile,
+    update: bool,
     versions: &mut dyn VersionProvider,
 ) -> Result<(), String> {
     for (name, node) in graph.nodes.iter_mut() {
@@ -289,33 +292,32 @@ fn resolve_versions(
             None
         };
 
-        let chosen = match &installed {
-            Some(version) if !force && node.constraint.contains(version) => version.clone(),
-            _ => {
-                let mut candidates = versions
-                    .available_versions(name, &node.recipe.sources)
-                    .map_err(|e| format!("could not resolve versions for '{}': {}", name, e))?;
-
-                if let Some(version) = &installed {
-                    candidates.push(version.clone());
+        let chosen = if !update {
+            if let Some(locked) = lock.package(name) {
+                if !node.constraint.contains(&locked.version) {
+                    return Err(format!(
+                        "locked version {} of '{}' no longer satisfies {:?}; run `graft --update` to re-resolve",
+                        locked.version, name, node.constraint
+                    ));
                 }
-
-                candidates.retain(|version| node.constraint.contains(version));
-                candidates.sort();
-                candidates.dedup();
-
-                match candidates.last().cloned() {
-                    Some(version) => version,
-                    None => exact_version(&node.constraint).ok_or_else(|| {
-                        format!("no version of '{}' satisfies {:?}", name, node.constraint)
-                    })?,
-                }
+                locked.version.clone()
+            } else if let Some(version) = installed
+                .as_ref()
+                .filter(|version| node.constraint.contains(version))
+            {
+                version.clone()
+            } else {
+                resolve_available_version(name, &node.recipe.sources, &node.constraint, versions)?
             }
+        } else {
+            resolve_available_version(name, &node.recipe.sources, &node.constraint, versions)?
         };
 
-        node.needed = force || installed.as_ref() != Some(&chosen);
+        node.needed = installed.as_ref() != Some(&chosen);
         node.installed = installed;
-        node.selected = Some(chosen);
+        node.selected = Some(chosen.clone());
+
+        lock.set_version(name, chosen);
     }
 
     Ok(())

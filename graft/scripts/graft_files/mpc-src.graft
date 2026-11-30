@@ -8,6 +8,7 @@ index_url: https://ftp.gnu.org/gnu/mpc/
 index_match: mpc-{1}.{2}.{3}.tar.xz
 source_url: https://ftp.gnu.org/gnu/mpc/mpc-{1}.{2}.{3}.tar.xz
 hash: auto
+gpg: https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF7D5C9BF765C61E3
 
 @install
 install -Dm644 mpc-$V.tar.xz "$GRAFT_DEST/usr/src/mpc.tar.xz"

@@ -6,14 +6,16 @@ use crate::args::{self, Command};
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/graft.toml";
 pub const DEFAULT_ROOT: &str = "/";
-pub const DEFAULT_SCION_DIR: &str = "/var/cache/graft/";
+pub const DEFAULT_GRAFT_FILE_DIR: &str = "/var/cache/graft/";
 pub const DEFAULT_DB_DIR: &str = "/var/cache/graft/db/";
 pub const DEFAULT_PACKAGE_CACHE_DIR: &str = "/var/cache/graft/pkgs/";
+pub const DEFAULT_LOCKFILE_PATH: &str = "/var/cache/graft/.graft.lock";
 
 #[derive(Debug)]
 pub struct RuntimeConfig {
     pub force: bool,
     pub no_deps: bool,
+    pub update: bool,
     pub verbose: bool,
     pub quiet: bool,
     pub command: Command,
@@ -21,6 +23,7 @@ pub struct RuntimeConfig {
     pub graft_directory: PathBuf,
     pub db_directory: PathBuf,
     pub pkg_cache_directory: PathBuf,
+    pub lockfile_path: PathBuf
 }
 
 #[derive(Debug, Default)]
@@ -29,6 +32,7 @@ struct FileConfig {
     graft_directory: Option<PathBuf>,
     db_directory: Option<PathBuf>,
     pkg_cache_directory: Option<PathBuf>,
+    lockfile_path: Option<PathBuf>,
     force: Option<bool>,
     no_deps: Option<bool>,
     quiet: Option<bool>,
@@ -74,26 +78,35 @@ pub fn load_from(path: &Path, cli: args::Config) -> Result<RuntimeConfig, String
         Err(e) => return Err(format!("Failed to read '{}': {}", path.display(), e)),
     };
 
+    let root: PathBuf = cli
+        .root
+        .or(file_cfg.root)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_ROOT));
+
+    let lockfile_path = match file_cfg.lockfile_path {
+        Some(p) => under_root(root.as_path(), &p),
+        None => under_root(root.as_path(), Path::new(DEFAULT_LOCKFILE_PATH)),
+    };
+
     Ok(RuntimeConfig {
         force: cli.force || file_cfg.force.unwrap_or(false),
         no_deps: cli.no_deps || file_cfg.no_deps.unwrap_or(false),
         quiet: cli.quiet || file_cfg.quiet.unwrap_or(false),
+        update: cli.update,
         command: cli.command,
         verbose: cli.verbose,
-        root: cli
-            .root
-            .or(file_cfg.root)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_ROOT)),
+        root,
         graft_directory: cli
             .graft_directory
             .or(file_cfg.graft_directory)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_SCION_DIR)),
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_GRAFT_FILE_DIR)),
         db_directory: file_cfg
             .db_directory
             .unwrap_or_else(|| PathBuf::from(DEFAULT_DB_DIR)),
         pkg_cache_directory: file_cfg
             .pkg_cache_directory
             .unwrap_or_else(|| PathBuf::from(DEFAULT_PACKAGE_CACHE_DIR)),
+            lockfile_path
     })
 }
 
@@ -134,6 +147,12 @@ fn parse_toml(input: &str, path: &Path) -> Result<FileConfig, String> {
         let val = raw_val.trim();
 
         match (section.as_deref(), key) {
+            (None | Some("paths"), "lockfile") => {
+                let s = parse_string(val)
+                    .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
+                cfg.lockfile_path = Some(PathBuf::from(s));
+
+            }
             (None | Some("paths"), "graft_directory") => {
                 let s = parse_string(val)
                     .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
@@ -250,5 +269,13 @@ fn parse_bool(raw: &str) -> Result<bool, String> {
         "true" => Ok(true),
         "false" => Ok(false),
         _ => Err(format!("expected 'true' or 'false', found '{}'", raw)),
+    }
+}
+
+fn under_root(root: &Path, path: &Path) -> PathBuf {
+    if root == Path::new("/") {
+        path.to_path_buf()
+    } else {
+        root.join(path.strip_prefix("/").unwrap_or(path))
     }
 }

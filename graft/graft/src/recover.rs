@@ -1,10 +1,10 @@
 use std::fs;
-use std::path::Path;
 use std::io;
+use std::path::Path;
 
 use crate::db::*;
+use crate::install::{FileAction, rollback, sync_dir};
 use crate::ui;
-use crate::install::{sync_dir, rollback, FileAction};
 
 pub fn recover_interrupted_installs(db: &Database) -> Result<(), String> {
     let tmp_dir = db.tmp_dir();
@@ -18,9 +18,7 @@ pub fn recover_interrupted_installs(db: &Database) -> Result<(), String> {
     for entry in fs::read_dir(tmp_dir)
         .map_err(|e| format!("Couldn't scan '{}': {}", tmp_dir.display(), e))?
     {
-        let entry = entry.map_err(|e| {
-            format!("Couldn't scan '{}': {}", tmp_dir.display(), e)
-        })?;
+        let entry = entry.map_err(|e| format!("Couldn't scan '{}': {}", tmp_dir.display(), e))?;
 
         let path = entry.path();
         let name = entry.file_name();
@@ -30,9 +28,8 @@ pub fn recover_interrupted_installs(db: &Database) -> Result<(), String> {
             recover_transaction(db, &path)?;
             recovered += 1;
         } else if name.starts_with(".stage-") {
-            fs::remove_dir_all(&path).map_err(|e| {
-                format!("Couldn't remove stale stage '{}': {}", path.display(), e)
-            })?;
+            fs::remove_dir_all(&path)
+                .map_err(|e| format!("Couldn't remove stale stage '{}': {}", path.display(), e))?;
         } else if name.starts_with(".backup-") {
             recover_legacy_backup(db, &path, &name)?;
         }
@@ -160,13 +157,8 @@ fn recover_transaction(db: &Database, txn_dir: &Path) -> Result<(), String> {
             })?;
         }
 
-        fs::remove_dir_all(txn_dir).map_err(|e| {
-            format!(
-                "Couldn't remove transaction '{}': {}",
-                txn_dir.display(),
-                e
-            )
-        })?;
+        fs::remove_dir_all(txn_dir)
+            .map_err(|e| format!("Couldn't remove transaction '{}': {}", txn_dir.display(), e))?;
 
         return Ok(());
     }
@@ -213,13 +205,8 @@ fn recover_transaction(db: &Database, txn_dir: &Path) -> Result<(), String> {
             )
         })?;
 
-        sync_dir(db.installed_dir()).map_err(|e| {
-            format!(
-                "Couldn't sync '{}': {}",
-                db.installed_dir().display(),
-                e
-            )
-        })?;
+        sync_dir(db.installed_dir())
+            .map_err(|e| format!("Couldn't sync '{}': {}", db.installed_dir().display(), e))?;
     }
 
     if stage.exists() {
@@ -240,13 +227,8 @@ fn recover_transaction(db: &Database, txn_dir: &Path) -> Result<(), String> {
 
     let _ = sync_dir(txn_dir);
 
-    fs::remove_dir_all(txn_dir).map_err(|e| {
-        format!(
-            "Couldn't remove transaction '{}': {}",
-            txn_dir.display(),
-            e
-        )
-    })?;
+    fs::remove_dir_all(txn_dir)
+        .map_err(|e| format!("Couldn't remove transaction '{}': {}", txn_dir.display(), e))?;
 
     Ok(())
 }
@@ -258,15 +240,11 @@ fn transaction_is_empty(txn_dir: &Path) -> bool {
     }
 }
 
-fn recover_legacy_backup(
-    db: &Database,
-    path: &Path,
-    name: &str,
-) -> Result<(), String> {
+fn recover_legacy_backup(db: &Database, path: &Path, name: &str) -> Result<(), String> {
     let suffix = name.strip_prefix(".backup-").unwrap_or(name);
-    let (pkg, _pid) = suffix.rsplit_once('-').ok_or_else(|| {
-        format!("Unrecognized backup directory '{}'", path.display())
-    })?;
+    let (pkg, _pid) = suffix
+        .rsplit_once('-')
+        .ok_or_else(|| format!("Unrecognized backup directory '{}'", path.display()))?;
 
     let final_dir = db.installed_dir().join(pkg);
 
@@ -288,13 +266,8 @@ fn recover_legacy_backup(
             )
         })?;
 
-        sync_dir(db.installed_dir()).map_err(|e| {
-            format!(
-                "Couldn't sync '{}': {}",
-                db.installed_dir().display(),
-                e
-            )
-        })?;
+        sync_dir(db.installed_dir())
+            .map_err(|e| format!("Couldn't sync '{}': {}", db.installed_dir().display(), e))?;
     }
 
     Ok(())

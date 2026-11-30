@@ -52,8 +52,6 @@ impl TrackedFile {
     }
 }
 
-
-
 #[derive(Debug)]
 pub enum DbError {
     Io(io::Error),
@@ -739,7 +737,7 @@ fn parse_file_line(pkg: &str, line_num: usize, line: &str) -> Result<TrackedFile
 }
 
 // Version & String Helpers
-fn format_semver(v: &SemanticVersion) -> String {
+pub(crate) fn format_semver(v: &SemanticVersion) -> String {
     if v.components.is_empty() {
         return "0".to_string();
     }
@@ -750,7 +748,7 @@ fn format_semver(v: &SemanticVersion) -> String {
         .join(".")
 }
 
-fn parse_semver(s: &str) -> Result<SemanticVersion, String> {
+pub(crate) fn parse_semver(s: &str) -> Result<SemanticVersion, String> {
     if s.is_empty() {
         return Err("empty version string".to_string());
     }
@@ -764,7 +762,7 @@ fn parse_semver(s: &str) -> Result<SemanticVersion, String> {
     Ok(SemanticVersion::new(components))
 }
 
-fn format_pkg_version(pv: &PackageVersion) -> String {
+pub(crate) fn format_pkg_version(pv: &PackageVersion) -> String {
     match pv {
         PackageVersion::Auto(inner) => format!("auto({})", format_pkg_version(inner)),
         PackageVersion::Any => "*".to_string(),
@@ -875,11 +873,11 @@ pub fn unescape_str(s: &str) -> String {
     out
 }
 
-fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
-fn sync_parent(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -888,7 +886,7 @@ fn sync_parent(path: &Path) -> io::Result<()> {
     sync_dir(parent)
 }
 
-fn create_dir_all_durable(path: &Path) -> io::Result<()> {
+pub(crate) fn create_dir_all_durable(path: &Path) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
     }
@@ -904,19 +902,15 @@ fn create_dir_all_durable(path: &Path) -> io::Result<()> {
     }
 }
 
-fn write_file_durable(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn write_file_durable(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut file = File::create(path)?;
     file.write_all(contents)?;
     file.sync_all()
 }
 
-
 fn temp_db(tag: &str) -> (PathBuf, Database) {
-    let root: PathBuf = std::env::temp_dir().join(format!(
-        "graft-db-test-{}-{}",
-        tag,
-        std::process::id()
-    ));
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("graft-db-test-{}-{}", tag, std::process::id()));
 
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
@@ -924,9 +918,6 @@ fn temp_db(tag: &str) -> (PathBuf, Database) {
     let db = Database::open(root.as_path(), Path::new("/var/cache/graft/db"));
     (root, db)
 }
-
-
-
 
 #[cfg(test)]
 mod tests {
@@ -937,8 +928,7 @@ mod tests {
         let original = TrackedFile {
             kind: FileKind::Regular,
             sha256: Some(
-                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-                    .to_string(),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_string(),
             ),
             path: PathBuf::from("usr/bin/tool"),
         };
@@ -998,4 +988,3 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
-

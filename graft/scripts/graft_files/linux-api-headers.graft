@@ -8,6 +8,9 @@ index_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/
 index_match: linux-{1}.{2}.{3}.tar.xz
 source_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-{1}.{2}.{3}.tar.xz
 hash: auto
+hash_url: https://cdn.kernel.org/pub/linux/kernel/v7.x/sha256sums.asc
+hash_match: linux-{1}.{2}.{3}.tar.xz
+gpg: https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xB8868C80BA62A1FFFAF5FDA9632D3A06589DA6B1
 
 @makedeps
 gcc-hostbuild

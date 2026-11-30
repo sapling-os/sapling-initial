@@ -3,8 +3,8 @@ use std::io::{self, IsTerminal, Write};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 const RESET: &str = "\x1b[0m";
@@ -33,7 +33,6 @@ pub const SKIPPED_STYLE: &str = "\x1b[9;90m";
 pub const ERROR_BADGE: &str = "\x1b[1;37;41m";
 pub const WARN_BADGE: &str = "\x1b[1;30;43m";
 pub const INFO_BADGE: &str = "\x1b[1;30;46m";
-
 
 #[derive(Clone, Copy)]
 struct UiConfig {
@@ -415,5 +414,3 @@ mod tests {
         assert_eq!(fmt_duration(Duration::from_secs(65)), "1m05s");
     }
 }
-
-

@@ -3,9 +3,8 @@
 TODO:
 
 TOP PRIORITIES (SECURITY & CORRECTNESS)
-- [ ] actually do .graft.lock thing
-- [ ] actually do something with gpg keys
-- [ ] host environment variables all accesible in sandbox
+- [ ] restrict host environment variables accesible in sandbox
+- [ ] add ability for packages to conflict
 
 FEATURES
 - [ ] Implement sync, upgrades all packages not at their latest version.
@@ -16,8 +15,4 @@ FEATURES
 - [ ] make .tar.gz and .tar.xz auto extract
 
 - [ ] replace all the &Path function args with AsRef<Path> so that one can &PathBuf instead of PathBuf::as\_path()
-
-DOCS
-- [/] Remove local documentation, move to the MDBook.
-
 

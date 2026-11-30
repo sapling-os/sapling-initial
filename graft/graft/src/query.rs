@@ -68,16 +68,15 @@ fn files(db: Database, pkg_name: &String) -> Result<(), String> {
     println!("{}:", pkg_name);
     for (i, f) in files.iter().enumerate() {
         let p_string = match f.path.clone().into_os_string().into_string() {
-            Err(_) => {
-                return Err(format!(
-                    "Path {:?} couldn't be coerced to String.",
-                    f.path
-                ))
-            }
+            Err(_) => return Err(format!("Path {:?} couldn't be coerced to String.", f.path)),
             Ok(s) => s,
         };
 
-        let prefix = if i + 1 < files.len() { "├─ " } else { "└─ " };
+        let prefix = if i + 1 < files.len() {
+            "├─ "
+        } else {
+            "└─ "
+        };
         let hash = f.sha256.as_deref().unwrap_or("-");
 
         println!("{}{} | hash: {}", prefix, p_string, hash);
