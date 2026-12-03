@@ -1,4 +1,8 @@
 #!/bin/bash
 
 bash setup_fs.sh
-bash run_qemu.sh
+if [ $1 = "--tcg" ]; then
+    bash run_qemu_tcg.sh
+else
+    bash run_qemu.sh
+fi
