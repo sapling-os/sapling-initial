@@ -1,11 +1,9 @@
 install/esp.img
 install/stage0-uefi
-install/mes
-install/mes.tar.gz
 install/rm_stage0.nsh
 install/OVMF_VARS_4M.qcow2
 install/linux-2.4.26
-install/nyacc-1.00.2
+install/pnut
 install/tccboot
 install/tinycc
 target/
