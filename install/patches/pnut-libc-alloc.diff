@@ -1,0 +1,334 @@
+--- a/elf.c
++++ b/elf.c
+@@ -89,1 +89,1 @@
+-  write_i32_le(5);                   // Program header flags. 5 = Not writable. (bits 0, 1, and 2 = executable, writable, readable) | dd
++  write_i32_le(7);
+@@ -98,1 +98,1 @@
+-  write_i32_le(0x78 + PROGRAM_SIZE); // p_memsz  String table : The size of the segment in memory | dq (problem code?)
++  write_i32_le(0x78 + PROGRAM_SIZE + (256 << 20));
+@@ -100,1 +100,1 @@
+-  write_i32_le(0x200000);            // p_align  | dq
++  write_i32_le(0x1000);
+--- a/exe.c
++++ b/exe.c
+@@ -27,6 +27,8 @@
++#ifndef CODE_SIZE
+ #if defined(ONE_PASS_GENERATOR) && !defined(ONE_PASS_GENERATOR_NO_EARLY_OUTPUT)
+ #define CODE_SIZE 200000
+ #else
+ #define CODE_SIZE 5000000
+ #endif
+-int code[CODE_SIZE];
++#endif
++int *code;
+@@ -540,11 +542,16 @@
+ #define label_line(lbl) heap[lbl+4]
+ #define goto_label_fs(lbl) heap[lbl+2]
+ 
+-#define START_INIT_BLOCK() \
+-  def_label(init_next_lbl); \
+-  init_next_lbl = alloc_label("init_next");
++void def_label(int lbl);
++int alloc_label_();
++
++void start_init_block() {
++  def_label(init_next_lbl);
++  init_next_lbl = alloc_label_();
++}
++#define START_INIT_BLOCK() start_init_block()
+ #define END_INIT_BLOCK()   \
+-  jump(init_next_lbl);
++  jump(init_next_lbl)
+ 
+ #if defined (UNDEFINED_LABELS_ARE_RUNTIME_ERRORS) || defined (SAFE_MODE)
+ #define LABELS_ARR_SIZE 100000
+@@ -606,8 +613,8 @@
+ }
+ #else
+ 
+-#define assert_all_labels_defined(x) // No-op
+-#define add_label(lbl) // No-op
++#define assert_all_labels_defined(x)  0
++#define add_label(lbl)  0
+ #define alloc_label(name) alloc_label_()
+ 
+ int alloc_label_() {
+@@ -3563,4 +3570,4 @@
+-#define init_forward_jump_table(binding)
++#define init_forward_jump_table(binding) 0
+ #endif
+ 
+ void codegen_glo_fun_decl(ast node) {
+--- a/pnut.c
++++ b/pnut.c
+@@ -436,1 +436,1 @@
+-intptr_t include_stack[INCLUDE_STACK_DEPTH * INCLUDE_ENTRY_SIZE];
++intptr_t include_stack[50];
+@@ -566,7 +566,7 @@
+ #else
+ 
+ #define source_code_error(error_prefix, error_msg, token) \
+-  putstr(error_prefix); putstr(error_msg); putchar('\n'); exit(1);
++  putstr(error_prefix); putstr(error_msg); putchar('\n'); exit(1)
+ 
+ #endif
+ 
+@@ -768,7 +768,7 @@
+ #else
+-#define HEAP_SIZE 786432 // 768 KB
++#define HEAP_SIZE 1048576
+ #endif
+-intptr_t heap[HEAP_SIZE];
++intptr_t *heap;
+ int heap_alloc = HASH_PRIME;
+ 
+ int alloc_obj(const int size) {
+@@ -1025,5 +1025,5 @@
+ ast list3(const int child0, const int child1, const int child2) { return new_ast2(LIST, child0, new_ast2(LIST, child1, new_ast2(LIST, child2, 0))); }
+ #endif
+-#define tail(x) cdr_(LIST, x)
++#define tail(x) cdr(x)
+ 
+ #if defined(target_sh) || defined(target_awk)
+@@ -1239,13 +1239,13 @@
+ }
+ 
+ #else
+-#define dump_string(prefix, str)
+-#define dump_int(prefix, n)
+-#define dump_char(c)
+-#define dump_tok(tok)
+-#define dump_ident(symbol)
+-#define dump_node(node)
+-#define dump_op(op)
++#define dump_string(prefix, str) 0
++#define dump_int(prefix, n) 0
++#define dump_char(c) 0
++#define dump_tok(tok) 0
++#define dump_ident(symbol) 0
++#define dump_node(node) 0
++#define dump_op(op) 0
+ #endif
+ 
+ #define IFDEF_DEPTH_MAX 20
+@@ -1740,4 +1740,4 @@
+-    val = -x[0];
++    val = -(x[0]);
+   } else {
+     val = alloc_obj(2);
+     large_int_lo(val) = x[0];
+@@ -1746,7 +1746,7 @@
+ }
+ 
+ #define DIGIT_BYTE (val_32[0] % 256)
+-#define INIT_ACCUM_DIGIT() val_32[0] = 0; val_32[1] = 0;
++#define INIT_ACCUM_DIGIT() val_32[0] = (val_32[1] = 0)
+ #else
+ #define DIGIT_BYTE (-val % 256)
+ #define INIT_ACCUM_DIGIT() val = 0;
+@@ -1767,8 +1767,10 @@
+   } else {
++#ifndef SUPPORT_64_BIT_LITERALS
+     int limit = MININT / base;
+     if (base == 10 && if_macro_mask && ((val < limit) || ((val == limit) && (digit > limit * base - MININT)))) {
+       syntax_error("literal integer overflow");
+     }
++#endif
+ 
+ #ifdef SUPPORT_64_BIT_LITERALS
+     u64_mul_u32(val_32, base);
+@@ -2325,4 +2329,4 @@
+     if (!if_macro_mask) {
+-      while (!skip_inactive_line());
++      while (!skip_inactive_line()) { }
+       if (ch == EOF) return;
+ #ifdef ANNOTATE_WITH_C_CODE
+@@ -3025,8 +3029,8 @@
+           if (accum_digit(16)) {
+-            while (accum_digit(16));
++            while (accum_digit(16)) { }
+           } else {
+             syntax_error("invalid hex integer -- it must have at least one digit");
+           }
+         } else {
+-          while (accum_digit(8));
++          while (accum_digit(8)) { }
+ #ifdef PARSE_NUMERIC_LITERAL_WITH_BASE
+@@ -3039,7 +3043,7 @@
+ #endif
+         }
+       } else {
+-        while (accum_digit(10));
++        while (accum_digit(10)) { }
+       }
+ 
+ #ifdef SUPPORT_64_BIT_LITERALS
+@@ -4310,5 +4314,5 @@
+ #define parse_unary_expression_with_parens_prefix() \
+-  parse_postfix_expression(parse_parenthesized_expression(true));
++  parse_postfix_expression(parse_parenthesized_expression(true))
+ 
+ ast parse_unary_expression() {
+ 
+@@ -4778,7 +4782,7 @@
+ 
+ void drop_rest_of_line(const int fd) {
+   int c;
+-  while ((c = read_char(fd)) != EOF && c != '\n');
++  while ((c = read_char(fd)) != EOF && c != '\n') { }
+   newline_accumulated = 0;
+ }
+ 
+@@ -4844,6 +4848,11 @@
+   int i;
+   ast decl;
+ 
++  heap = malloc(HEAP_SIZE * sizeof(intptr_t));
++  if (heap == 0) fatal_error("Could not allocate heap");
++  code = malloc(CODE_SIZE * sizeof(int));
++  if (code == 0) fatal_error("Could not allocate code buffer");
++
+ #ifdef HANDLE_SIGNALS
+   signal(SIGINT, signal_callback_handler);
+ #endif
+--- a/portable_libc/src/stdlib.c
++++ b/portable_libc/src/stdlib.c
+@@ -5,3 +5,3 @@
+ 
+-#define HEAP_SIZE 26214400 // 25 MB heap size
++#define HEAP_SIZE 201326592
+ 
+@@ -18,41 +18,108 @@
+ int _heap_alloc = 0;
+ 
+-void *malloc(size_t size) {
+-  if (size <= 0) return 0; // no-op
++struct _blk {
++  size_t size;
++  struct _blk *next;
++};
++struct _blk *_free_list = 0;
++#define HDR 16
++
++static size_t align8(size_t n) { return (n + 7) & ~(size_t)7; }
+ 
+-  size += sizeof(size_t); // size + size_t (for size)
+-  char *result = _heap + _heap_alloc;
+-  _heap_alloc += size;
+-  if (_heap_alloc > HEAP_SIZE) {
+-    return 0; // out of memory
++void *malloc(size_t size) {
++  struct _blk **pp;
++  struct _blk *b;
++  size_t need;
++  if (size <= 0) return 0;
++  size = align8(size);
++  need = size + HDR;
++
++  pp = &_free_list;
++  while (*pp != 0) {
++    b = *pp;
++    if (b->size >= size) {
++      *pp = b->next;
++      b->size = size;
++      return (char*)b + HDR;
++    }
++    pp = &b->next;
+   }
+-  *((size_t*)result) = size; // store size
+-  return result + sizeof(size_t); // return pointer to memory, after size field
++
++  if (_heap_alloc + need > HEAP_SIZE) return 0;
++  b = (struct _blk*)(_heap + _heap_alloc);
++  _heap_alloc += need;
++  b->size = size;
++  return (char*)b + HDR;
+ }
+ 
+ void free(void *ptr) {
+-  return; // no-op
++  struct _blk *b;
++  struct _blk *cur;
++  struct _blk *prev;
++  char *end;
++  if (ptr == 0) return;
++  b = (struct _blk*)((char*)ptr - HDR);
++  if ((char*)b < _heap || (char*)b >= _heap + _heap_alloc) return;
++
++  end = (char*)b + b->size + HDR;
++  if (end == _heap + _heap_alloc) {
++    _heap_alloc = (char*)b - _heap;
++    for (;;) {
++      prev = 0;
++      cur = _free_list;
++      while (cur != 0 && (char*)cur + cur->size + HDR != _heap + _heap_alloc) {
++        prev = cur;
++        cur = cur->next;
++      }
++      if (cur == 0) break;
++      if (prev == 0) _free_list = cur->next; else prev->next = cur->next;
++      _heap_alloc = (char*)cur - _heap;
++    }
++    return;
++  }
++
++  b->next = _free_list;
++  _free_list = b;
++}
++
++void *calloc(size_t n, size_t size) {
++  size_t total;
++  char *p;
++  size_t i;
++  total = n * size;
++  p = malloc(total);
++  if (p == 0) return 0;
++  for (i = 0; i < total; i = i + 1) p[i] = 0;
++  return p;
+ }
+ 
+ void *realloc(void *ptr, size_t size) {
+-  int i;
+-  void *new_ptr;
++  struct _blk *b;
+   size_t old_size;
+-  if (size == 0) {
+-    free(ptr);
+-  } else {
+-    new_ptr = malloc(size);
+-    if (ptr) {
+-      old_size = *((size_t*)((char *) ptr - sizeof(size_t)));
+-      if (old_size < size) size = old_size; //
+-      // Copy memory
+-      for (i = 0; i < size; i++) {
+-        ((char*)new_ptr)[i] = ((char*)ptr)[i];
+-      }
++  void *new_ptr;
++  size_t i;
++  if (ptr == 0) return malloc(size);
++  if (size == 0) { free(ptr); return 0; }
++
++  b = (struct _blk*)((char*)ptr - HDR);
++  old_size = b->size;
++  if (old_size >= size) return ptr;
++
++  size = align8(size);
++  if ((char*)b + old_size + HDR == _heap + _heap_alloc) {
++    if ((char*)b - _heap + size + HDR <= HEAP_SIZE) {
++      _heap_alloc = (char*)b - _heap + size + HDR;
++      b->size = size;
++      return ptr;
+     }
+-    ptr = new_ptr;
+   }
+ 
+-  return ptr;
++  new_ptr = malloc(size);
++  if (new_ptr == 0) return 0;
++  for (i = 0; i < old_size; i = i + 1) {
++    ((char*)new_ptr)[i] = ((char*)ptr)[i];
++  }
++  free(ptr);
++  return new_ptr;
+ }
+ 

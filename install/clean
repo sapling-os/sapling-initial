@@ -2,8 +2,12 @@
 
 rm -rf esp.img
 rm -rf linux-2.4.26
-rm -rf mes
-rm -rf nyacc-1.00.2
+rm -rf pnut
 rm -rf stage0-uefi
 rm -rf tccboot
 rm -rf tinycc
+
+rm -f rm_stage0.nsh
+rm -f rm_pnut.nsh
+rm -f rm_linux_src.nsh
+rm -f rm_tinycc.nsh

@@ -1,0 +1,57 @@
+cd /
+
+TOOLS=/root/bin
+
+L=/M2libc
+P=/pnut
+BASE=0x00600000
+
+# USE_BRK_SYSCALL is needed because mmap doesn't exist in posix-runner
+${TOOLS}/M2-Planet --architecture amd64 \
+    -D target_x86_64_linux \
+    -D NO_TERNARY_SUPPORT \
+    -D NO_BUILTIN_LIBC \
+    -D USE_BRK_SYSCALL \
+    -I ${L} \
+    --expand-includes \
+    ${P}/pnut.c \
+    -o /pnut.M1
+
+${TOOLS}/M1 --architecture amd64 --little-endian \
+    -f ${L}/amd64/amd64_defs.M1 \
+    -f ${L}/amd64/libc-full.M1 \
+    -f /pnut.M1 \
+    -o /pnut.hex2
+
+${TOOLS}/hex2 --architecture amd64 --little-endian --base-address ${BASE} \
+    -f ${L}/amd64/ELF-amd64.hex2 \
+    -f /pnut.hex2 \
+    -o ${TOOLS}/pnut
+
+${TOOLS}/rm /pnut.M1
+${TOOLS}/rm /pnut.hex2
+
+# Build tinycc
+${TOOLS}/posix-runner ${TOOLS}/pnut \
+    -D target_x86_64_linux \
+    -D PNUT_CC=1 \
+    -D BOOTSTRAP=1 \
+    -D HAVE_LONG_LONG=1 \
+    -D TCC_TARGET_I386=1 \
+    -D CONFIG_SYSROOT=\"/\" \
+    -D CONFIG_TCC_CRTPREFIX=\"/mes/lib\" \
+    -D CONFIG_TCC_ELFINTERP=\"/mes/loader\" \
+    -D CONFIG_TCC_SYSINCLUDEPATHS=\"/mes/include\" \
+    -D TCC_LIBGCC=\"/mes/lib/libc.a\" \
+    -D CONFIG_TCC_LIBTCC1_MES=0 \
+    -D CONFIG_TCCBOOT=1 \
+    -D CONFIG_TCC_STATIC=1 \
+    -D CONFIG_USE_LIBGCC=1 \
+    -D TCC_VERSION=\"0.9.27\" \
+    -D ONE_SOURCE=1 \
+    -D CONFIG_TCCDIR=\"/mes/lib/tcc\" \
+    -D __intptr_t_defined=1 \
+    -I ${P}/portable_libc/include/ \
+    /tinycc/tcc.c \
+    ${P}/portable_libc/libc.c \
+    -o /tinycc/tcc-mes

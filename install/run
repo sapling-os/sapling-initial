@@ -1,5 +1,4 @@
 #!/bin/bash
 
 bash setup_fs.sh
-bash setup_scripts.sh
 bash run_qemu.sh

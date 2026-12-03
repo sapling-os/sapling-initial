@@ -1,0 +1,27 @@
+stage0-uefi
+git -c advice.detachedHead=false clone -q --recursive --depth 1 --revision=8a3c3b6b009fe53fea8b847e8dc667e390164e59 https://codeberg.org/stikonas/stage0-uefi.git
+patch -d stage0-uefi -p1 < patches/posix-runner.diff
+
+
+tinycc
+git -c advice.detachedHead=false clone -q --depth 1 --revision=bb3a5029420c79220b7794ae45b728274661d752 https://gitlab.com/janneke/tinycc.git
+patch -d tinycc -p1 < patches/tinycc.diff
+
+
+pnut
+git -c advice.detachedHead=false clone -q --depth 1 --revision=abc34a5207b1373d0a4e3dcb3d3d6df6e22ae23d https://github.com/udem-dlteam/pnut.git
+patch -d pnut -p1 < patches/pnut-libc-alloc.diff
+
+
+tccboot
+curl -sL https://bellard.org/tcc/tccboot-0.1.tar.gz | tar xz tccboot/linux-2.4.26-tcc.patch tccboot/linux-2.4.26-config
+
+
+linux-2.4.26
+curl -sL https://cdn.kernel.org/pub/linux/kernel/v2.4/linux-2.4.26.tar.bz2 | tar xj
+patch -d linux-2.4.26 -p1 < tccboot/linux-2.4.26-tcc.patch
+cp tccboot/linux-2.4.26-config linux-2.4.26/.config
+cp -a linux-2.4.26/include/asm-i386 linux-2.4.26/include/asm
+mkdir -p linux-2.4.26/tcc
+patch -d linux-2.4.26 -p1 < patches/linux.diff
+rm -f linux-2.4.26/net/ipv4/netfilter/ipt_DSCP.c linux-2.4.26/net/ipv4/netfilter/ipt_ECN.c linux-2.4.26/net/ipv4/netfilter/ipt_MARK.c linux-2.4.26/net/ipv4/netfilter/ipt_TCPMSS.c linux-2.4.26/net/ipv4/netfilter/ipt_TOS.c linux-2.4.26/net/ipv6/netfilter/ip6t_MARK.c linux-2.4.26/include/linux/netfilter_ipv4/ipt_DSCP.h linux-2.4.26/include/linux/netfilter_ipv4/ipt_ECN.h linux-2.4.26/include/linux/netfilter_ipv4/ipt_MARK.h linux-2.4.26/include/linux/netfilter_ipv4/ipt_TCPMSS.h linux-2.4.26/include/linux/netfilter_ipv4/ipt_TOS.h linux-2.4.26/include/linux/netfilter_ipv6/ip6t_MARK.h

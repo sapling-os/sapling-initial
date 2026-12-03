@@ -1,7 +1,6 @@
 cd /linux-2.4.26
 
 PATH=/root/bin
-MES_PREFIX=/mes
 
 alias tcc="posix-runner /tinycc/tcc-mes"
 
@@ -110,7 +109,6 @@ tcc KF -o /linux \
     lib/rbtree.c \
     lib/rwsem.c \
     lib/dec_and_lock.c \
-    lib/crc32.c \
     mm/memory.c \
     mm/mmap.c \
     mm/filemap.c \
@@ -205,7 +203,6 @@ tcc KF -o /linux \
     drivers/char/vt.c \
     drivers/char/vc_screen.c \
     drivers/char/consolemap.c \
-    drivers/char/consolemap_deftbl.c \
     drivers/char/console.c \
     drivers/char/selection.c \
     drivers/char/serial.c \

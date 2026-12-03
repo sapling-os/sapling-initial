@@ -45,8 +45,6 @@ bootstrap-seeds\UEFI\amd64\hex0-seed.efi bootstrap-seeds\UEFI\amd64\kaem-optiona
 # It is therefore safer to remove it so a fresh boot instead puts you into the fallback shell
 # Can use the newly compiled rm instead of relying on firmware
 \amd64\bin\rm.efi \EFI\BOOT\BOOTX64.EFI
-\amd64\bin\rm.efi \EFI\BOOT
-\amd64\bin\rm.efi \EFI
 
 # Copy compiled binaries
 \amd64\bin\mkdir.efi \root
@@ -74,7 +72,23 @@ bootstrap-seeds\UEFI\amd64\hex0-seed.efi bootstrap-seeds\UEFI\amd64\kaem-optiona
 \root\bin\cp /amd64/bin/unxz.efi /root/bin/unxz
 \root\bin\cp /amd64/bin/wrap.efi /root/bin/wrap
 
-# Clean up all stage0 files that are now unneeded
+# rebuild blood-elf
+\root\bin\kaem --verbose -f /build_tools.kaem
+
+# use M2-Planet to build pnut, use pnut to build tcc
+\root\bin\kaem --verbose -f /build_pnut.kaem
+
+# compile the linux kernel with the new tcc
+\root\bin\kaem --verbose -f /kernel_build.kaem
+
+\root\bin\cp /linux /root/
+\root\bin\rm /linux
+
+\root\bin\cp /tinycc/tcc-mes /root/bin/
+\root\bin\rm /tinycc/tcc-mes
+
+# cleanup
+# Currently takes longer than compiling all of the code so should be removed after binutils is compiled on linux 2.4 and there exists rm -r
 \root\bin\rm /bootstrap-seeds/UEFI/amd64/hex0-rebuilt.efi
 \root\bin\rm /amd64/bin/blood-elf.efi
 \root\bin\rm /amd64/bin/catm.efi
@@ -137,25 +151,6 @@ bootstrap-seeds\UEFI\amd64\hex0-seed.efi bootstrap-seeds\UEFI\amd64\kaem-optiona
 \root\bin\rm /amd64/artifact/M2-Mesoplanet-1.M1
 \root\bin\rm /amd64/artifact/M2.efi
 
-# rebuild blood-elf
-\root\bin\kaem --verbose -f /build_tools.kaem
+cleanup.nsh
 
-rm_stage0.nsh
-
-# compile mescc
-\root\bin\kaem --verbose -f /mes.kaem
-
-# run mescc
-\root\bin\cp /mes-test.scm /mes/
-\root\bin\rm /mes-test.scm
-\root\bin\kaem --verbose -f /run_mes.kaem
-
-# compile libc+tcc.a
-\root\bin\kaem --verbose -f /mes_libc.kaem
-
-# compile bootstrappable tinycc
-\root\bin\kaem --verbose -f /tcc_build.kaem
-\root\bin\kaem --verbose --non-strict -f /tcc_test.kaem
-
-# compile the linux kernel with the new tcc
-\root\bin\kaem --verbose -f /kernel_build.kaem
+\root\bin\rm startup.nsh

@@ -1,0 +1,103 @@
+--- a/posix-runner/posix-runner.c
++++ b/posix-runner/posix-runner.c
+@@ -57,6 +57,8 @@
+ 
+ void* _brk;
+ void* _saved_memory;
++void* _fork_stack_pointer;
++void* _fork_frame_pointer;
+ 
+ void* get_cr3()
+ {
+@@ -81,7 +83,7 @@
+     return _get_stack() + (7 * sizeof(void *));
+ }
+ 
+-int extract_field(char* file_data, int position, int length)
++long extract_field(char* file_data, long position, long length)
+ {
+     void* data;
+     memcpy(&data, file_data + position, length);
+@@ -100,6 +102,18 @@
+     fread(file_data, 1, file_size, file_in);
+     fclose(file_in);
+ 
++    long mem_size = extract_field(file_data, extract_field(file_data, 32, 8) + 0x28, 8);
++    if (mem_size > file_size) {
++        char* image = calloc(1, mem_size + 0x1000);
++        if (image == NULL) {
++            fputs("Could not allocate memory to load ELF file.\n", stderr);
++            exit(1);
++        }
++        memcpy(image, file_data, file_size);
++        free(file_data);
++        file_data = image;
++    }
++
+     if ((file_data[0] != 0x7F) || (file_data[1] != 'E') ||
+         (file_data[2] != 'L') || (file_data[3] != 'F')) {
+         return 1;
+@@ -111,9 +129,9 @@
+ 
+ void* entry_point(char* raw_elf)
+ {
+-    int entry_point = extract_field(raw_elf, 24, 8);
+-    int header_table = extract_field(raw_elf, 32, 8);
+-    int base_address = extract_field(raw_elf, header_table + 0x10, 8);
++    long entry_point = extract_field(raw_elf, 24, 8);
++    long header_table = extract_field(raw_elf, 32, 8);
++    long base_address = extract_field(raw_elf, header_table + 0x10, 8);
+     return entry_point - base_address + raw_elf;
+ }
+ 
+@@ -135,6 +153,6 @@
+     current_process->envc = 0;
+     char** e = envp;
+-    for (; *e != 0; e += sizeof(char *)) {
++    for (; *e != 0; e += 1) {
+         current_process->envc += 1;
+     }
+     current_process->envp = calloc(current_process->envc + 1, sizeof(char *));
+@@ -218,7 +236,7 @@
+     return lseek(current_process->fd_map[fd], offset, whence);
+ }
+ 
+-int sys_brk(void* addr, void, void, void, void, void)
++long sys_brk(void* addr, void, void, void, void, void)
+ {
+     if (current_process->brk == NULL) {
+         current_process->brk = _brk;
+@@ -240,8 +258,13 @@
+ 
+ int sys_fork(void, void, void, void, void, void)
+ {
++    asm("mov_rax,rsp"
++        "mov_[rip+DWORD],rax %GLOBAL__fork_stack_pointer"
++        "mov_[rip+DWORD],rbp %GLOBAL__fork_frame_pointer"
++    );
++
+     current_process->saved_brk = current_process->brk;
+-    current_process->saved_stack_pointer = get_stack();
++    current_process->saved_stack_pointer = _fork_stack_pointer;
+     current_process->forked = TRUE;
+ 
+     current_process->saved_stack.length = current_process->stack - current_process->saved_stack_pointer;
+@@ -341,1 +364,0 @@
+-    current_process->saved_stack_pointer;
+@@ -343,4 +365,6 @@
+-    asm("mov_rsp,rax"
++    asm("mov_rbp,[rip+DWORD] %GLOBAL__fork_frame_pointer"
++        "mov_rax,[rip+DWORD] %GLOBAL__fork_stack_pointer"
++        "mov_rsp,rax"
+         "mov_rax, %1"
+         "ret"
+     );
+@@ -445,7 +469,7 @@
+ {
+     FUNCTION process_syscall = syscall_table[syscall];
+     if (process_syscall != NULL) {
+-        int rval;
++        long rval;
+         __uefi_1(prev_tpl, _system->boot_services->restore_tpl);
+         set_cr3(uefi_page_table);
+         rval = process_syscall(arg1, arg2, arg3, arg4, arg5, arg6);
