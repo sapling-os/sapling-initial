@@ -7,7 +7,7 @@ use crate::pkg_fetch::{FetchOptions, VersionProvider, fetch_sources, resolve_pac
 use crate::ui;
 use crate::lockfile::Lockfile;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 const FILE_EXTENSION: &str = "graft";
 const VERSION_PREFIX: &str = "V";
+
+const SANDBOX_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/host/bin";
 
 #[derive(Default)]
 struct BuildStats {
@@ -490,6 +492,7 @@ pub fn build_graft_pkg(
             &package_dir,
             &script,
             version_vars,
+            &config.env_passthrough,
             config.verbose,
             config.quiet,
         )?;
@@ -504,6 +507,7 @@ pub fn build_graft_pkg(
             &output_dir,
             &script,
             version_vars,
+            &config.env_passthrough,
             config.verbose,
             config.quiet,
         )?;
@@ -546,11 +550,54 @@ fn bubblewrap_available() -> bool {
         .unwrap_or(false)
 }
 
+fn sandbox_env(
+    version_vars: &[(String, String)],
+    passthrough: &[String],
+    graft_dest: &Path,
+    host_env: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(OsString, OsString)> {
+    let mut env = Vec::new();
+
+    for name in passthrough {
+        if is_reserved_build_env(name) {
+            continue;
+        }
+        if let Some(value) = host_env(name) {
+            env.push((OsString::from(name.as_str()), value));
+        }
+    }
+
+    env.push((
+        OsString::from("GRAFT_DEST"),
+        graft_dest.as_os_str().to_os_string(),
+    ));
+    env.push((OsString::from("HOME"), OsString::from("/tmp")));
+    env.push((OsString::from("TMPDIR"), OsString::from("/tmp")));
+    env.push((OsString::from("TAR_OPTIONS"), OsString::from("--no-same-owner")));
+    env.push((OsString::from("PATH"), OsString::from(SANDBOX_PATH)));
+
+    for (key, value) in version_vars {
+        env.push((OsString::from(key.as_str()), OsString::from(value.as_str())));
+    }
+
+    env
+}
+
+fn is_reserved_build_env(name: &str) -> bool {
+    matches!(
+        name,
+        "GRAFT_DEST" | "HOME" | "TMPDIR" | "TAR_OPTIONS" | "PATH"
+    ) || name
+        .strip_prefix('V')
+        .is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit()))
+}
+
 fn run_with_bubblewrap(
     pkg_name: &str,
     package_dir: &Path,
     script: &str,
     version_vars: &[(String, String)],
+    env_passthrough: &[String],
     verbose: bool,
     quiet: bool,
 ) -> Result<(), String> {
@@ -584,27 +631,18 @@ fn run_with_bubblewrap(
         .arg("/dev")
         .arg("--tmpfs")
         .arg("/tmp")
-        .arg("--setenv")
-        .arg("GRAFT_DEST")
-        .arg("/dest")
-        .arg("--setenv")
-        .arg("HOME")
-        .arg("/tmp")
-        .arg("--setenv")
-        .arg("TMPDIR")
-        .arg("/tmp");
+        .arg("--clearenv");
 
-    for (key, value) in version_vars {
+    for (key, value) in sandbox_env(
+        version_vars,
+        env_passthrough,
+        Path::new("/dest"),
+        |name| std::env::var_os(name),
+    ) {
         command.arg("--setenv").arg(key).arg(value);
     }
 
     command
-        .arg("--setenv")
-        .arg("PATH")
-        .arg("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/host/bin")
-        .arg("--setenv")
-        .arg("TAR_OPTIONS")
-        .arg("--no-same-owner")
         .arg("--chdir")
         .arg("/src")
         .arg("/bin/sh")
@@ -643,6 +681,7 @@ fn run_without_bubblewrap(
     output_dir: &Path,
     script: &str,
     version_vars: &[(String, String)],
+    env_passthrough: &[String],
     verbose: bool,
     quiet: bool,
 ) -> Result<(), String> {
@@ -651,11 +690,17 @@ fn run_without_bubblewrap(
         .arg("-c")
         .arg(script)
         .current_dir(src_dir)
-        .env("GRAFT_DEST", output_dir)
-        .env("TMPDIR", "/tmp")
-        .env("TAR_OPTIONS", "--no-same-owner")
-        .envs(version_vars.iter().map(|(key, value)| (key, value)))
-        .stdout(if verbose {
+        .env_clear();
+
+    for (key, value) in sandbox_env(
+        version_vars,
+        env_passthrough,
+        output_dir,
+        |name| std::env::var_os(name),
+    ) {
+        command.env(key, value);
+    }
+    command.stdout(if verbose {
             Stdio::inherit()
         } else {
             Stdio::null()
@@ -763,5 +808,51 @@ mod tests {
 
         assert!(script.contains("set -x\n"));
         assert!(script.contains("echo prepare"));
+    }
+
+    fn contains(env: &[(OsString, OsString)], key: &str, value: &str) -> bool {
+        env.iter().any(|(k, v)| {
+            k.as_os_str() == OsStr::new(key) && v.as_os_str() == OsStr::new(value)
+        })
+    }
+
+    #[test]
+    fn sandbox_env_only_passes_allowlisted_host_variables() {
+        let env = sandbox_env(
+            &[("V".to_string(), "1.2.3".to_string())],
+            &["CC".to_string()],
+            Path::new("/dest"),
+            |name| match name {
+                "CC" => Some(OsString::from("clang")),
+                "AWS_SECRET_ACCESS_KEY" => Some(OsString::from("secret")),
+                _ => None,
+            },
+        );
+
+        assert!(contains(&env, "CC", "clang"));
+        assert!(contains(&env, "GRAFT_DEST", "/dest"));
+        assert!(contains(&env, "V", "1.2.3"));
+        assert!(!env
+            .iter()
+            .any(|(key, _)| key.as_os_str() == OsStr::new("AWS_SECRET_ACCESS_KEY")));
+    }
+
+    #[test]
+    fn sandbox_env_cannot_override_hardened_variables() {
+        let env = sandbox_env(
+            &[],
+            &["PATH".to_string(), "HOME".to_string(), "V".to_string()],
+            Path::new("/dest"),
+            |_| Some(OsString::from("/host/bin")),
+        );
+
+        assert_eq!(
+            env.iter()
+                .filter(|(key, _)| key.as_os_str() == OsStr::new("PATH"))
+                .count(),
+            1
+        );
+        assert!(contains(&env, "PATH", SANDBOX_PATH));
+        assert!(contains(&env, "HOME", "/tmp"));
     }
 }

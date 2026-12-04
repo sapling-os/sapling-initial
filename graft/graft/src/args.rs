@@ -13,6 +13,7 @@ pub struct Config {
     pub graft_directory: Option<PathBuf>,
     pub verbose: bool,
     pub quiet: bool,
+    pub env_passthrough: Vec<String>
 }
 
 #[derive(Debug)]
@@ -68,6 +69,7 @@ pub fn parse() -> Result<Config, String> {
     let mut quiet: bool = false;
     let mut update: bool = false;
     let mut end_of_flags = false;
+    let mut env_passthrough: Vec<String> = Vec::new();
 
     while let Some(arg) = args.next() {
         if end_of_flags {
@@ -98,6 +100,21 @@ pub fn parse() -> Result<Config, String> {
             "-q" | "--quiet" => quiet = true,
             "-f" | "--force" => force = true,
             "--no-deps" => no_deps = true,
+            "--env-passthrough" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| format!("Flag '{}' requires a variable name", arg))?;
+                env_passthrough.push(val);
+            }
+            _ if arg.starts_with("--env-passthrough=") => {
+                let val = &arg["--env-passthrough=".len()..];
+                if val.is_empty() {
+                    return Err(
+                        "Flag '--env-passthrough=' requires a non-empty variable name".into()
+                    );
+                }
+                env_passthrough.push(val.to_string());
+            }
             "--graft-directory" | "-gd" => {
                 let val = args
                     .next()
@@ -204,6 +221,7 @@ pub fn parse() -> Result<Config, String> {
         graft_directory,
         verbose,
         quiet,
+        env_passthrough
     })
 }
 
@@ -277,15 +295,16 @@ QUERY OPTIONS:
     -o, --owns <PATH>     Find which package owns <PATH>
 
 GLOBAL OPTIONS:
-    -r,  --root <DIR>          Operate on an alternate root (default: /)
-    -f,  --force               Overwrite conflicting files, ignore reverse deps, and allow installation without bubblewrap
-    -gd, --graft-directory     Look for graft files in set directory. Defaults to location in /etc/graft.toml
-    -q,  --quiet               Suppress build command stdout and stderr
-         --no-deps             Skip dependency resolution
-    -h,  --help                Print help information
-    -he, --help-examples       Print help information with examples.
-         --completions <shell> Echo the shell script for the requisite shell to provide graft tab complete.
-    -V,  --version             Print version information
+    -r,  --root <DIR>            Operate on an alternate root (default: /)
+    -f,  --force                 Overwrite conflicting files, ignore reverse deps, and allow installation without bubblewrap
+    -gd, --graft-directory       Look for graft files in set directory. Defaults to location in /etc/graft.toml
+    -q,  --quiet                 Suppress build command stdout and stderr
+         --no-deps               Skip dependency resolution
+         --env-passthrough <VAR> Pass host env var VAR into package builds (repeatable)
+    -h,  --help                  Print help information
+    -he, --help-examples         Print help information with examples.
+         --completions <shell>   Echo the shell script for the requisite shell to provide graft tab complete.
+    -V,  --version               Print version information
 
 {}
     ",
@@ -322,19 +341,20 @@ fn run_completion(words: &[String]) {
     let mut graft_directory: Option<PathBuf> = None;
     let mut query_owns = false;
     let mut sub_command: Option<&str> = None;
-    let mut expect_dir_value = false;
+    let mut expect_value = false;
 
     for arg in completed_words {
-        if expect_dir_value {
-            expect_dir_value = false;
+        if expect_value {
+            expect_value = false;
             continue;
         }
         match arg.as_str() {
-            "-gd" | "--graft-directory" => expect_dir_value = true,
+            "--env-passthrough" => expect_value = true,
+            "-gd" | "--graft-directory" => expect_value = true,
             _ if arg.starts_with("--graft-directory=") => {
                 graft_directory = Some(PathBuf::from(&arg["--graft-directory=".len()..]));
             }
-            "-r" | "--root" => expect_dir_value = true,
+            "-r" | "--root" => expect_value = true,
             _ if arg.starts_with("--root=") => {
                 root = Some(PathBuf::from(&arg["--root=".len()..]));
             }
@@ -346,9 +366,13 @@ fn run_completion(words: &[String]) {
     }
 
     if let Some(prev) = completed_words.last() {
-        if matches!(prev.as_str(), "-gd" | "--graft-directory" | "-r" | "--root") {
-            println!("__DIR__");
-            return;
+        match prev.as_str() {
+            "-gd" | "--graft-directory" | "-r" | "--root" => {
+                println!("__DIR__");
+                return;
+            }
+            "--env-passthrough" => return,
+            _ => {}
         }
     }
     for pair in completed_words.windows(2) {

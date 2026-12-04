@@ -23,7 +23,8 @@ pub struct RuntimeConfig {
     pub graft_directory: PathBuf,
     pub db_directory: PathBuf,
     pub pkg_cache_directory: PathBuf,
-    pub lockfile_path: PathBuf
+    pub lockfile_path: PathBuf,
+    pub env_passthrough: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -36,6 +37,7 @@ struct FileConfig {
     force: Option<bool>,
     no_deps: Option<bool>,
     quiet: Option<bool>,
+    env_passthrough: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -88,6 +90,9 @@ pub fn load_from(path: &Path, cli: args::Config) -> Result<RuntimeConfig, String
         None => under_root(root.as_path(), Path::new(DEFAULT_LOCKFILE_PATH)),
     };
 
+
+    let env_passthrough = merge_env_passthrough(file_cfg.env_passthrough, cli.env_passthrough)?;
+
     Ok(RuntimeConfig {
         force: cli.force || file_cfg.force.unwrap_or(false),
         no_deps: cli.no_deps || file_cfg.no_deps.unwrap_or(false),
@@ -106,7 +111,8 @@ pub fn load_from(path: &Path, cli: args::Config) -> Result<RuntimeConfig, String
         pkg_cache_directory: file_cfg
             .pkg_cache_directory
             .unwrap_or_else(|| PathBuf::from(DEFAULT_PACKAGE_CACHE_DIR)),
-            lockfile_path
+        lockfile_path,
+        env_passthrough
     })
 }
 
@@ -188,6 +194,11 @@ fn parse_toml(input: &str, path: &Path) -> Result<FileConfig, String> {
                     .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
                 cfg.quiet = Some(b);
             }
+            (None | Some("build"), "env_passthrough") => {
+                let vars = parse_string_array(val)
+                    .map_err(|e| format!("{}:{}: {}", path.display(), line_num, e))?;
+                cfg.env_passthrough = Some(vars);
+            }
             (Some(sec), k) => {
                 return Err(format!(
                     "{}:{}: unknown key '{}' in section '[{}]'",
@@ -264,6 +275,23 @@ fn parse_string(raw: &str) -> Result<String, String> {
     }
 }
 
+fn parse_string_array(raw: &str) -> Result<Vec<String>, String> {
+    let inner = raw
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or_else(|| format!("expected quoted string array, found '{}'", raw))?
+        .trim();
+
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    inner
+        .split(',')
+        .map(|item| parse_string(item.trim()))
+        .collect()
+}
+
 fn parse_bool(raw: &str) -> Result<bool, String> {
     match raw {
         "true" => Ok(true),
@@ -278,4 +306,35 @@ fn under_root(root: &Path, path: &Path) -> PathBuf {
     } else {
         root.join(path.strip_prefix("/").unwrap_or(path))
     }
+}
+
+fn merge_env_passthrough(
+    file: Option<Vec<String>>,
+    cli: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut merged = Vec::new();
+
+    for name in file.unwrap_or_default().into_iter().chain(cli) {
+        validate_env_name(&name)?;
+        if !merged.contains(&name) {
+            merged.push(name);
+        }
+    }
+
+    Ok(merged)
+}
+
+fn validate_env_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let first = chars
+        .next()
+        .ok_or_else(|| "environment variable name cannot be empty".to_string())?;
+
+    if !(first.is_ascii_alphabetic() || first == '_')
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(format!("invalid environment variable name '{}'", name));
+    }
+
+    Ok(())
 }
