@@ -334,7 +334,7 @@ static __attribute__((noreturn)) void jump_to_linux32(
         : "rax", "memory"
     );
 
-    __builtin_unreachable();
+    for(;;){} // unreachable
 }
 
 
