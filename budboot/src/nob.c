@@ -37,8 +37,8 @@ static bool build_all(Nob_Cmd *cmd) {
 
     if (!nob_copy_file("boot_starting_point/end_state/root/linux", "esp/linux")) return false;
 
-    nob_cmd_append(cmd, "i386-tcc", "-nostdlib", "-static",
-                   "src/init.s", "-o", "build/init");
+    nob_cmd_append(cmd, "i386-tcc", "-Wall", "-nostdlib", "-static",
+                   "src/init.c", "-o", "build/init");
     if (!nob_cmd_run_sync_and_reset(cmd)) return false;
 
     nob_cmd_append(cmd, "cp", "-a",
