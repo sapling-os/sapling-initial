@@ -1,0 +1,42 @@
+cd /
+
+TOOLS=/root/bin
+P=/pnut
+
+# 1. Build x86_64-win32-tcc (PE/COFF cross-compiler) using tcc-x86_64
+${TOOLS}/posix-runner ${TOOLS}/tcc-x86_64 \
+    -static -nostdlib -nostdinc \
+    -D target_x86_64_linux \
+    -D BOOTSTRAP=1 \
+    -D HAVE_LONG_LONG=1 \
+    -D TCC_TARGET_X86_64=1 \
+    -D TCC_TARGET_PE=1 \
+    -D CONFIG_SYSROOT=\"/\" \
+    -D CONFIG_TCC_CRTPREFIX=\"/mes/lib\" \
+    -D CONFIG_TCC_SYSINCLUDEPATHS=\"/mes/include\" \
+    -D CONFIG_TCC_LIBTCC1_MES=0 \
+    -D CONFIG_TCCBOOT=1 \
+    -D CONFIG_TCC_STATIC=1 \
+    -D TCC_VERSION=\"0.9.27\" \
+    -D ONE_SOURCE=1 \
+    -D CONFIG_TCCDIR=\"/mes/lib/tcc\" \
+    -D __intptr_t_defined=1 \
+    -I ${P}/portable_libc/include/ \
+    -I /tinycc \
+    /tinycc/crt0_x86_64.c \
+    /tinycc/tcc.orig.c \
+    ${P}/portable_libc/libc.c \
+    -o ${TOOLS}/x86_64-win32-tcc
+
+# 2. Verify the cross-compiler starts and reports the Win64/PE target
+${TOOLS}/posix-runner ${TOOLS}/x86_64-win32-tcc -v
+
+# 3. Compile budboot into a UEFI application
+#    Replace the -I, source files, and -o path with your actual budboot layout
+${TOOLS}/posix-runner ${TOOLS}/x86_64-win32-tcc \
+    -nostdlib -nostdinc \
+    -Wl,-subsystem=efiapp \
+    -Wl,-e,efi_main \
+    -I /budboot/ \
+    /budboot/main.c \
+    -o /EFI/BOOT/BOOTX64.EFI

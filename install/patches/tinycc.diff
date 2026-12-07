@@ -34,3 +34,21 @@
      set_idnum('.', (parse_flags & PARSE_FLAG_ASM_FILE) ? IS_ID : 0);
  
      buf = tcc_malloc(3 + strlen(file->filename));
+
+--- a/x86_64-gen.c
++++ b/x86_64-gen.c
+@@ -1154,9 +1154,10 @@
++/* This definition must be synced with stdarg.h */
++enum __va_arg_type {
++    __va_gen_reg, __va_float_reg, __va_stack
++};
++
+ ST_FUNC int classify_x86_64_va_arg(CType *ty)
+ {
+-    /* This definition must be synced with stdarg.h */
+-    enum __va_arg_type {
+-        __va_gen_reg, __va_float_reg, __va_stack
+-    };
+     int size, align, reg_count;
+     int mode = classify_x86_64_arg(ty, NULL, &size, &align, &reg_count);
+     switch (mode) {

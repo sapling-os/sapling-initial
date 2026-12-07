@@ -1,5 +1,8 @@
 --- a/posix-runner/posix-runner.c
 +++ b/posix-runner/posix-runner.c
+@@ -28 +28 @@
+-#define MAX_MEMORY_PER_PROC (1024 * 1024 * 1024)
++#define MAX_MEMORY_PER_PROC (1024 * 1024 * 1024)
 @@ -57,6 +57,8 @@
  
  void* _brk;

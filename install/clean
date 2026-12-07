@@ -6,6 +6,7 @@ rm -rf pnut
 rm -rf stage0-uefi
 rm -rf tccboot
 rm -rf tinycc
+rm -rf budboot
 
 rm -f rm_stage0.nsh
 rm -f rm_pnut.nsh
