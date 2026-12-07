@@ -6,6 +6,7 @@ install/linux-2.4.26
 install/pnut
 install/tccboot
 install/tinycc
+install/ovmf.log
 target/
 graft-*.tar.gz
 
