@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #define PE32PLUS_MAGIC        0x020B
 #define SUBSYSTEM_OFFSET_IN_OPT 0x44
@@ -14,7 +15,7 @@ int main(int argc, char **argv) {
 
     FILE *f = fopen(argv[1], "r+b");
     if (!f) {
-        perror("fopen");
+        fprintf(stderr, "error: could not open %s\n", argv[1]);
         return 1;
     }
 
