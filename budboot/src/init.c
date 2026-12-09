@@ -1174,8 +1174,15 @@ void _start(void) {
     print("Type 'help' for available commands.\n\n");
 
     for (;;) {
+        char cwd[PATH_MAX];
         reap_zombies();
-        print("init# ");
+        print("init:");
+        if (syscall2(SYS_getcwd, (int)cwd, sizeof(cwd)) > 0) {
+            print(cwd);
+        } else {
+            print("?");
+        }
+        print("# ");
         int n = syscall3(SYS_read, 0, (int)buf, sizeof(buf) - 1);
         if (n <= 0) {
             syscall0(SYS_pause);

@@ -22,7 +22,7 @@ static bool build_all(Nob_Cmd *cmd) {
         if (!nob_cmd_run_sync_and_reset(cmd)) return false;
     }
 
-    nob_cmd_append(cmd, "tcc", "-Wall", "-Isrc/",
+    nob_cmd_append(cmd, "tcc", "-Wall",
                    "-o", "build/patch_subsystem", "src/patch_subsystem.c");
     if (!nob_cmd_run_sync_and_reset(cmd)) return false;
 
