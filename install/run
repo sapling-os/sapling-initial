@@ -10,5 +10,7 @@ else
     QEMU_SCRIPT=run_qemu.sh
 fi
 
-bash setup_fs.sh
+if [[ ! -f "./esp.img" ]]; then
+    bash setup_fs.sh
+fi
 bash "$QEMU_SCRIPT"
