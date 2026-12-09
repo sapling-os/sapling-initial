@@ -237,6 +237,8 @@
 +#define CONFIG_DEBUG_KERNEL 1
 +#define CONFIG_LOG_BUF_SHIFT (0)
 +#define CONFIG_CRC32 1
++#define CONFIG_APM 1
++define CONFIG_APM_DO_ENABLE 1
 --- /dev/null
 +++ b/include/linux/version.h
 @@ -0,0 +1,3 @@

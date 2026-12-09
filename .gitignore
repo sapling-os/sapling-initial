@@ -7,6 +7,7 @@ install/pnut
 install/tccboot
 install/tinycc
 install/ovmf.log
+install/budboot/
 target/
 graft-*.tar.gz
 
