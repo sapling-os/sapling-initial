@@ -62,7 +62,6 @@ bootstrap-seeds\UEFI\amd64\hex0-seed.efi bootstrap-seeds\UEFI\amd64\kaem-optiona
 \root\bin\cp /amd64/bin/M2-Planet.efi /root/bin/M2-Planet
 \root\bin\cp /amd64/bin/match.efi /root/bin/match
 \root\bin\cp /amd64/bin/mkdir.efi /root/bin/mkdir
-\root\bin\cp /amd64/bin/posix-runner.efi /root/bin/posix-runner
 \root\bin\cp /amd64/bin/replace.efi /root/bin/replace
 \root\bin\cp /amd64/bin/rm.efi /root/bin/rm
 \root\bin\cp /amd64/bin/sha256sum.efi /root/bin/sha256sum
@@ -72,12 +71,43 @@ bootstrap-seeds\UEFI\amd64\hex0-seed.efi bootstrap-seeds\UEFI\amd64\kaem-optiona
 \root\bin\cp /amd64/bin/unxz.efi /root/bin/unxz
 \root\bin\cp /amd64/bin/wrap.efi /root/bin/wrap
 
+# Build the POSIX runner from the included stage0 source; the seed image does
+# not contain a prebuilt posix-runner.efi.
+\root\bin\kaem --verbose --strict -f /build_posix_runner.kaem
+if %lasterror% == 0 then
+else
+	echo "Failed to build POSIX runner"
+	exit /b 1
+endif
+
 # rebuild blood-elf
 \root\bin\kaem --verbose -f /build_tools.kaem
 
 cp \budboot\*.h \pnut\portable_libc\include\
 # use M2-Planet to build pnut, use pnut to build tcc
 \root\bin\kaem --verbose -f /build_pnut.kaem
+
+# Build the Linux init inside UEFI and update the reserved initrd inode.
+\root\bin\posix-runner /tinycc/tcc-mes -nostdlib -nostdinc -static /budboot/init.c -o /root/bin/init
+if %lasterror% == 0 then
+else
+	echo "Failed to build Linux init"
+	exit /b 1
+endif
+
+\root\bin\posix-runner /root/bin/pnut -D target_x86_64_linux -D PNUT_CC=1 -D HAVE_LONG_LONG=1 -I /pnut/portable_libc/include/ /initrd_update.c /pnut/portable_libc/libc.c -o /root/bin/initrd-update
+if %lasterror% == 0 then
+else
+	echo "Failed to build initrd updater"
+	exit /b 1
+endif
+
+\root\bin\posix-runner /root/bin/initrd-update /initrd /root/bin/init /initrd.inode
+if %lasterror% == 0 then
+else
+	echo "Failed to update initrd"
+	exit /b 1
+endif
 
 # compile the linux kernel with the new tcc
 \root\bin\kaem --verbose -f /kernel_build.kaem
@@ -87,7 +117,6 @@ cp \budboot\*.h \pnut\portable_libc\include\
 \root\bin\cp /tinycc/tcc-mes /root/bin/
 \root\bin\rm /tinycc/tcc-mes
 
-#\root\bin\rm /pnut/portable_libc/include/stdint.h
 \root\bin\kaem --verbose -f /build_budboot.kaem
 \root\bin\cp /budboot/BOOTX64.EFI /EFI/BOOT/BOOTX64.EFI
 
@@ -154,7 +183,7 @@ cp \budboot\*.h \pnut\portable_libc\include\
 #\root\bin\rm /amd64/artifact/M2-Mesoplanet-1.hex2
 #\root\bin\rm /amd64/artifact/M2-Mesoplanet-1.M1
 #\root\bin\rm /amd64/artifact/M2.efi
-
 #cleanup.nsh
 
 \root\bin\rm startup.nsh
+reset -c

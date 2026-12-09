@@ -12,3 +12,4 @@ rm -f rm_stage0.nsh
 rm -f rm_pnut.nsh
 rm -f rm_linux_src.nsh
 rm -f rm_tinycc.nsh
+rm -f ovmf.log

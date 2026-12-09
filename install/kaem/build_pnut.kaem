@@ -58,6 +58,36 @@ ${TOOLS}/posix-runner ${TOOLS}/pnut \
     ${P}/portable_libc/libc.c \
     -o /tinycc/tcc-mes
 
+# Build an i386-hosted compiler for the Linux 2.4 guest inside the UEFI
+# bootstrap environment.
+${TOOLS}/posix-runner /tinycc/tcc-mes \
+    -nostdlib -nostdinc -static \
+    -D target_x86_64_linux \
+    -D PNUT_CC=1 \
+    -D BOOTSTRAP=1 \
+    -D HAVE_LONG_LONG=1 \
+    -D TCC_TARGET_I386=1 \
+    -D ADD_LIBC_STUB=1 \
+    -D CONFIG_SYSROOT=\"/\" \
+    -D CONFIG_TCC_CRTPREFIX=\"/mes/lib\" \
+    -D CONFIG_TCC_ELFINTERP=\"/mes/loader\" \
+    -D CONFIG_TCC_SYSINCLUDEPATHS=\"/mnt/esp/sources/pnut/portable_libc/include\" \
+    -D TCC_LIBGCC=\"/mes/lib/libc.a\" \
+    -D CONFIG_TCC_LIBTCC1_MES=0 \
+    -D CONFIG_TCCBOOT=1 \
+    -D CONFIG_TCC_STATIC=1 \
+    -D CONFIG_USE_LIBGCC=1 \
+    -D TCC_VERSION=\"0.9.27\" \
+    -D ONE_SOURCE=1 \
+    -D CONFIG_TCCDIR=\"/mnt/esp/sources/tinycc\" \
+    -D __intptr_t_defined=1 \
+    -I ${P}/portable_libc/include/ \
+    /crt0_i386.S \
+    /tinycc/tcc.c \
+    /tinycc/lib/libtcc1.c \
+    ${P}/portable_libc/libc.c \
+    -o ${TOOLS}/tcc-i386
+
 # Save an unmodified copy of tcc.c before any PE patches touch it
 ${TOOLS}/catm /tinycc/tcc.orig.c /tinycc/tcc.c
 
@@ -65,7 +95,6 @@ ${TOOLS}/catm /tinycc/tcc.orig.c /tinycc/tcc.c
 ${TOOLS}/posix-runner ${TOOLS}/pnut \
     -D target_x86_64_linux \
     -D PNUT_CC=1 \
-    -D BOOTSTRAP=1 \
     -D HAVE_LONG_LONG=1 \
     -D TCC_TARGET_X86_64=1 \
     -D CONFIG_SYSROOT=\"/\" \

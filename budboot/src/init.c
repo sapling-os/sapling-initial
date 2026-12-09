@@ -175,7 +175,7 @@ static void reap_zombies(void) {
 
 static void run_external(char **argv) {
     char *envp[] = {
-        "PATH=/bin:/sbin:/usr/bin:/usr/sbin",
+        "PATH=/root/bin:/mnt/esp/root/bin:/bin:/sbin:/usr/bin:/usr/sbin",
         "HOME=/root",
         "TERM=linux",
         (char *)0
@@ -188,7 +188,31 @@ static void run_external(char **argv) {
     }
 
     if (pid == 0) {
-        syscall3(SYS_execve, (int)argv[0], (int)argv, (int)envp);
+        if (argv[0][0] == '/' || argv[0][0] == '.') {
+            syscall3(SYS_execve, (int)argv[0], (int)argv, (int)envp);
+        } else {
+            const char *path = "/root/bin:/mnt/esp/root/bin:/bin:/sbin:/usr/bin:/usr/sbin";
+            while (*path) {
+                char candidate[256];
+                int component_len = 0;
+                while (path[component_len] && path[component_len] != ':') {
+                    component_len++;
+                }
+                if (component_len > 0 && component_len < (int)sizeof(candidate) - 2) {
+                    int i;
+                    for (i = 0; i < component_len; i++) {
+                        candidate[i] = path[i];
+                    }
+                    candidate[i++] = '/';
+                    str_copy(candidate + i, argv[0], sizeof(candidate) - i);
+                    if (syscall2(SYS_access, (int)candidate, X_OK) == 0) {
+                        syscall3(SYS_execve, (int)candidate, (int)argv, (int)envp);
+                    }
+                }
+                path += component_len;
+                if (*path == ':') path++;
+            }
+        }
         print("exec failed: ");
         print(argv[0]);
         print("\n");
@@ -419,7 +443,7 @@ static void cmd_help(int argc, char **argv) {
         print(commands[i].desc);
         print("\n");
     }
-    print("\nExternal binaries can be invoked by full path (e.g., /bin/sh).\n");
+    print("\nExternal binaries can be invoked by name or full path.\n");
 }
 
 static void dispatch(char *line) {
@@ -453,6 +477,17 @@ static void mount_early_fs(void) {
     syscall5(SYS_mount, (int)"devtmpfs", (int)"/dev",  (int)"devtmpfs", 0, 0);
 }
 
+static void mount_source_volume(void) {
+    syscall2(SYS_mkdir, (int)"/mnt", 0755);
+    syscall2(SYS_mkdir, (int)"/mnt/esp", 0755);
+    if (syscall5(SYS_mount, (int)"/dev/hda", (int)"/mnt/esp", (int)"vfat", 0,
+                 (int)"codepage=437,iocharset=iso8859-1") < 0) {
+        print("Could not mount FAT32 source volume at /mnt/esp\n");
+    } else {
+        print("Mounted source volume at /mnt/esp\n");
+    }
+}
+
 static void run_rc_script(void) {
     if (syscall2(SYS_access, (int)"/etc/rc", X_OK) == 0) {
         print("Running /etc/rc...\n");
@@ -465,6 +500,7 @@ void _start(void) {
     char buf[256];
 
     mount_early_fs();
+    mount_source_volume();
     run_rc_script();
 
     print("\nBOGOS BINTED INIT SHELL (PID 1)\n");

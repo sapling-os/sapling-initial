@@ -1,0 +1,7 @@
+cd /posix-runner
+M2LIBC_PATH=/M2libc
+PATH=/amd64/bin
+TMPDIR=/amd64/artifact
+/amd64/bin/M2-Mesoplanet.efi --os UEFI --architecture amd64 --file posix-runner.c --output /amd64/bin/posix-runner.efi
+cd /
+/root/bin/cp /amd64/bin/posix-runner.efi /root/bin/posix-runner

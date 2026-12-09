@@ -38,6 +38,19 @@ tcc KF -o /linux \
     fs/ext2/namei.c \
     fs/ext2/super.c \
     fs/ext2/symlink.c \
+    fs/fat/buffer.c \
+    fs/fat/cache.c \
+    fs/fat/dir.c \
+    fs/fat/file.c \
+    fs/fat/inode.c \
+    fs/fat/misc.c \
+    fs/fat/cvf.c \
+    fs/fat/fatfs_syms.c \
+    fs/vfat/namei.c \
+    fs/vfat/vfatfs_syms.c \
+    fs/nls/nls_base.c \
+    fs/nls/nls_cp437.c \
+    fs/nls/nls_iso8859-1.c \
     fs/devpts/root.c \
     fs/devpts/inode.c \
     fs/partitions/check.c \

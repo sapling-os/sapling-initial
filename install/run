@@ -1,8 +1,14 @@
 #!/bin/bash
+set -Eeuo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+if [[ "${1:-}" == "--tcg" ]]; then
+    QEMU_SCRIPT=run_qemu_tcg.sh
+else
+    QEMU_SCRIPT=run_qemu.sh
+fi
 
 bash setup_fs.sh
-if [ "$1" = "--tcg" ]; then
-    bash run_qemu_tcg.sh
-else
-    bash run_qemu.sh
-fi
+bash "$QEMU_SCRIPT"

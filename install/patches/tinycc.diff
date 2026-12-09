@@ -52,3 +52,25 @@
      int size, align, reg_count;
      int mode = classify_x86_64_arg(ty, NULL, &size, &align, &reg_count);
      switch (mode) {
+diff --git a/tccpe.c b/tccpe.c
+index 6e829ea..02b07b6 100644
+--- a/tccpe.c
++++ b/tccpe.c
+@@ -714,6 +714,8 @@ static int pe_write(struct pe_info *pe)
+     if (PE_DLL == pe->type)
+         pe_header.filehdr.Characteristics = CHARACTERISTICS_DLL;
+     pe_header.filehdr.Characteristics |= pe->s1->pe_characteristics;
++    if (pe->subsystem >= 10 && pe->subsystem <= 12)
++        pe_header.filehdr.Characteristics &= 0xFFFE; /* not RELOCS_STRIPPED */
+ 
+     sum = 0;
+     pe_fwrite(&pe_header, sizeof pe_header, op, &sum);
+@@ -1093,7 +1095,7 @@ static int pe_assign_addresses (struct pe_info *pe)
+     struct section_info *si;
+     Section *s;
+ 
+-    if (PE_DLL == pe->type)
++    if (PE_DLL == pe->type || (pe->subsystem >= 10 && pe->subsystem <= 12))
+         pe->reloc = new_section(pe->s1, ".reloc", SHT_PROGBITS, 0);
+ 
+     // pe->thunk = new_section(pe->s1, ".iedat", SHT_PROGBITS, SHF_ALLOC);

@@ -1,0 +1,36 @@
+--- a/exe.c
++++ b/exe.c
+@@ -1330,11 +1330,12 @@
+       // long and long long coincide as the 64-bit LONG_KW type here. A value
+       // that doesn't fit in a signed 64-bit long -- bit 63 set, i.e. a large
+       // int with a negative high word -- becomes unsigned long.
+-      if (is_large_int(get_val(node)) && I32_NEGATIVE(large_int_hi(get_val(node)))) {
+-        return ulong_type;
+-      } else {
+-        return long_type;
++      if (is_large_int(get_val(node))) {
++        if (I32_NEGATIVE(large_int_hi(get_val(node)))) {
++          return ulong_type;
++        }
+       }
++      return long_type;
+ #else
+       return int_type;
+ #endif
+@@ -1342,11 +1343,12 @@
+ #ifdef SUPPORT_64_BIT_LITERALS
+       // unsigned int -> unsigned long: a value too wide for a 32-bit unsigned
+       // int (large int with a non-zero high word) becomes unsigned long.
+-      if (is_large_int(get_val(node)) && large_int_hi(get_val(node)) != 0) {
+-        return ulong_type;
+-      } else {
+-        return uint_type;
++      if (is_large_int(get_val(node))) {
++        if (large_int_hi(get_val(node)) != 0) {
++          return ulong_type;
++        }
+       }
++      return uint_type;
+ #else
+       return uint_type;
+ #endif

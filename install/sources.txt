@@ -11,6 +11,7 @@ patch -d tinycc -p1 < patches/tinycc.diff
 pnut
 git -c advice.detachedHead=false clone -q --depth 1 --revision=abc34a5207b1373d0a4e3dcb3d3d6df6e22ae23d https://github.com/udem-dlteam/pnut.git
 patch -d pnut -p1 < patches/pnut-libc-alloc.diff
+patch -d pnut -p1 < patches/pnut-no-short-circuit.diff
 
 
 tccboot
