@@ -1,8 +1,3 @@
-/*
- * BUDBOOT INIT SHELL (PID 1) - Extended Bootstrap Edition
- * Target: i386 Linux 2.4, freestanding TCC (no libc)
- */
-
 #define SYS_exit        1
 #define SYS_fork        2
 #define SYS_read        3
@@ -15,6 +10,7 @@
 #define SYS_chdir       12
 #define SYS_mknod       14
 #define SYS_chmod       15
+#define SYS_getpid      20
 #define SYS_mount       21
 #define SYS_pause       29
 #define SYS_access      33
@@ -73,6 +69,8 @@
 #define MAX_ENV         64
 #define MAX_ENV_LEN     256
 #define PATH_MAX        512
+#define LINE_MAX        2048
+#define ARG_POOL_MAX    4096
 
 void *memset(void *dst, int c, unsigned int n) {
     unsigned char *p = (unsigned char *)dst;
@@ -127,6 +125,27 @@ struct linux_stat {
     unsigned long  __unused4;
     unsigned long  __unused5;
 };
+
+int c_main(int argc, char **argv, char **envp);
+
+__asm__(
+    ".globl _start\n"
+    "_start:\n"
+    "    xor %ebp, %ebp\n"
+    "    pop %esi\n"
+    "    mov %esp, %ecx\n"
+    "    lea 4(%ecx,%esi,4), %edx\n"
+    "    and $-16, %esp\n"
+    "    push %edx\n"
+    "    push %ecx\n"
+    "    push %esi\n"
+    "    call c_main\n"
+    "    mov %eax, %ebx\n"
+    "    mov $1, %eax\n"
+    "    int $0x80\n"
+);
+
+
 
 /* --- Syscall Wrappers --- */
 static inline int syscall0(int num) {
@@ -189,6 +208,14 @@ static const char *str_chr(const char *s, char c) {
     return (const char *)0;
 }
 
+static int is_alpha(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+static int is_alnum(char c) {
+    return is_alpha(c) || (c >= '0' && c <= '9');
+}
+
 static const char *str_str(const char *hay, const char *needle) {
     int nlen = str_len(needle);
     if (nlen == 0) return hay;
@@ -227,6 +254,45 @@ static int parse_octal(const char *s) {
     }
     return val;
 }
+
+static void int_to_str(int v, char *buf) {
+    char tmp[16];
+    int i = 0, pos = 0;
+    unsigned int uv;
+    if (v < 0) {
+        buf[pos++] = '-';
+        uv = (unsigned int)(-(v + 1)) + 1;
+    } else {
+        uv = (unsigned int)v;
+    }
+    if (uv == 0) {
+        buf[pos++] = '0';
+        buf[pos] = '\0';
+        return;
+    }
+    while (uv > 0) { tmp[i++] = '0' + (uv % 10); uv /= 10; }
+    while (i--) buf[pos++] = tmp[i];
+    buf[pos] = '\0';
+}
+
+ /* --- Shell State: Environment & Script Positional Args --- */
+ static char env_storage[MAX_ENV][MAX_ENV_LEN];
+ static int  env_count = 0;
+ 
+static const char *script_argv[MAX_ARGS];
+static int         script_argc = 0; /* count of $1..$N (excludes $0) */
+static int         last_status = 0;
+
+static int is_valid_var_assign(const char *s) {
+    if (!is_alpha(*s)) return 0;
+    s++;
+    while (*s && *s != '=') {
+        if (!is_alnum(*s)) return 0;
+        s++;
+    }
+    return *s == '=';
+}
+
 
 static void str_copy(char *dst, const char *src, int max) {
     int i = 0;
@@ -284,10 +350,6 @@ static void print_pad(const char *s, int width) {
     while (len++ < width) print(" ");
 }
 
-/* --- Environment Management --- */
-static char env_storage[MAX_ENV][MAX_ENV_LEN];
-static int  env_count = 0;
-
 static void env_set(const char *kv) {
     const char *eq = str_chr(kv, '=');
     if (!eq) return;
@@ -343,39 +405,133 @@ static void env_unset(const char *key) {
     }
 }
 
-static void init_env(void) {
-    env_set("PATH=/root/bin:/mnt/esp/root/bin:/usr/local/bin:/bin:/sbin:/usr/bin:/usr/sbin");
-    env_set("HOME=/root");
-    env_set("TERM=linux");
+static void init_env(char **parent_envp) {
+    if (parent_envp) {
+        for (int i = 0; parent_envp[i]; i++) {
+            env_set(parent_envp[i]);
+        }
+    }
+    if (!env_get("PATH")) {
+        env_set("PATH=/root/bin:/mnt/esp/root/bin:/usr/local/bin:/bin:/sbin:/usr/bin:/usr/sbin");
+    }
+    if (!env_get("HOME")) env_set("HOME=/root");
+    if (!env_get("TERM")) env_set("TERM=linux");
 }
 
-/* --- Argument Parser (supports quotes & comments) --- */
-static int parse_args(char *line, char **argv) {
+static void pool_append_str(char *pool, int *pos, int max, const char *s) {
+    while (*s && *pos < max - 1) {
+        pool[(*pos)++] = *s++;
+    }
+}
+
+static void expand_dollar(const char **pp, char *pool, int *pos, int max) {
+    const char *p = *pp;
+    char numbuf[16];
+
+    if (*p == '?') {
+        int_to_str(last_status, numbuf);
+        pool_append_str(pool, pos, max, numbuf);
+        *pp = p + 1;
+    } else if (*p == '#') {
+        int_to_str(script_argc, numbuf);
+        pool_append_str(pool, pos, max, numbuf);
+        *pp = p + 1;
+    } else if (*p == '$') {
+        int_to_str(syscall0(SYS_getpid), numbuf);
+        pool_append_str(pool, pos, max, numbuf);
+        *pp = p + 1;
+    } else if (*p >= '0' && *p <= '9') {
+        int idx = *p - '0';
+        if (idx <= script_argc && script_argv[idx]) {
+            pool_append_str(pool, pos, max, script_argv[idx]);
+        }
+        *pp = p + 1;
+    } else if (*p == '{') {
+        p++;
+        char name[128];
+        int nlen = 0;
+        while (*p && *p != '}' && nlen < (int)sizeof(name) - 1) name[nlen++] = *p++;
+        name[nlen] = '\0';
+        if (*p == '}') p++;
+        *pp = p;
+
+        if (nlen == 1 && name[0] >= '0' && name[0] <= '9') {
+            int idx = name[0] - '0';
+            if (idx <= script_argc && script_argv[idx]) {
+                pool_append_str(pool, pos, max, script_argv[idx]);
+            }
+        } else {
+            const char *val = env_get(name);
+            if (val) pool_append_str(pool, pos, max, val);
+        }
+    } else if (is_alpha(*p)) {
+        char name[128];
+        int nlen = 0;
+        while (is_alnum(*p) && nlen < (int)sizeof(name) - 1) name[nlen++] = *p++;
+        name[nlen] = '\0';
+        *pp = p;
+        const char *val = env_get(name);
+        if (val) pool_append_str(pool, pos, max, val);
+    } else {
+        if (*pos < max - 1) pool[(*pos)++] = '$';
+    }
+}
+
+static int parse_args(const char *line, char **argv, char *was_quoted, char *pool, int pool_max) {
     int argc = 0;
-    char *p = line;
+    int pos = 0;
+    const char *p = line;
 
     while (*p && argc < MAX_ARGS - 1) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == '#') break;
 
-        char *dst = p;
-        argv[argc++] = dst;
+        argv[argc] = &pool[pos];
+        was_quoted[argc] = 0;
 
         while (*p && *p != ' ' && *p != '\t') {
-            if (*p == '"' || *p == '\'') {
-                char q = *p++;
-                while (*p && *p != q) *dst++ = *p++;
-                if (*p == q) p++;
+            if (*p == '\'') {
+                was_quoted[argc] = 1;
+                p++;
+                while (*p && *p != '\'') {
+                    if (pos < pool_max - 1) pool[pos++] = *p;
+                    p++;
+                }
+                if (*p == '\'') p++;
+            } else if (*p == '"') {
+                was_quoted[argc] = 1;
+                p++;
+                while (*p && *p != '"') {
+                    if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$')) {
+                        p++;
+                        if (pos < pool_max - 1) pool[pos++] = *p++;
+                    } else if (*p == '$') {
+                        p++;
+                        expand_dollar(&p, pool, &pos, pool_max);
+                    } else {
+                        if (pos < pool_max - 1) pool[pos++] = *p;
+                        p++;
+                    }
+                }
+                if (*p == '"') p++;
+            } else if (*p == '\\' && p[1]) {
+                was_quoted[argc] = 1;
+                p++;
+                if (pos < pool_max - 1) pool[pos++] = *p++;
+            } else if (*p == '$') {
+                p++;
+                expand_dollar(&p, pool, &pos, pool_max);
             } else {
-                *dst++ = *p++;
+                if (pos < pool_max - 1) pool[pos++] = *p;
+                p++;
             }
         }
-        if (*p) p++;
-        *dst = '\0';
-    }
-    argv[argc] = (char *)0;
-    return argc;
-}
+        if (pos < pool_max) pool[pos++] = '\0';
+        argc++;
+     }
+     argv[argc] = (char *)0;
+     return argc;
+ }
 
 static void reap_zombies(void) {
     while (syscall3(SYS_waitpid, -1, 0, WNOHANG) > 0) {}
@@ -534,10 +690,10 @@ static void exec_binary(char **argv) {
 }
 
 /* --- Built-in Commands --- */
-static void cmd_help(int argc, char **argv);
-static void dispatch(char *line);
+static int cmd_help(int argc, char **argv);
+static void dispatch(const char *line);
 
-static void cmd_uname(int argc, char **argv) {
+static int cmd_uname(int argc, char **argv) {
     (void)argc; (void)argv;
     struct new_utsname u;
     if (syscall1(SYS_uname, (int)&u) == 0) {
@@ -546,46 +702,54 @@ static void cmd_uname(int argc, char **argv) {
         print(u.release);  print(" ");
         print(u.machine);  print("\n");
     }
+    return 0;
 }
 
-static void cmd_echo(int argc, char **argv) {
+static int cmd_echo(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         print(argv[i]);
         if (i + 1 < argc) print(" ");
     }
     print("\n");
+    return 0;
 }
 
-static void cmd_clear(int argc, char **argv) {
+static int cmd_clear(int argc, char **argv) {
     (void)argc; (void)argv;
     print("\033[2J\033[H");
+    return 0;
 }
 
-static void cmd_pwd(int argc, char **argv) {
+static int cmd_pwd(int argc, char **argv) {
     (void)argc; (void)argv;
     char cwd[PATH_MAX];
     if (syscall2(SYS_getcwd, (int)cwd, sizeof(cwd)) > 0) {
         print(cwd); print("\n");
+        return 0;
     }
+    return 1;
 }
 
-static void cmd_cd(int argc, char **argv) {
+static int cmd_cd(int argc, char **argv) {
     const char *target = (argc > 1) ? argv[1] : env_get("HOME");
     if (!target) target = "/";
     if (syscall1(SYS_chdir, (int)target) < 0) {
         print("cd: failed: "); print(target); print("\n");
+        return 1;
     }
+    return 0;
 }
 
-static void cmd_mkdir(int argc, char **argv) {
+static int cmd_mkdir(int argc, char **argv) {
     int parents = 0, start = 1;
     if (argc > 1 && str_eq(argv[1], "-p")) { parents = 1; start = 2; }
-    if (start >= argc) { print("usage: mkdir [-p] <dir>...\n"); return; }
+    if (start >= argc) { print("usage: mkdir [-p] <dir>...\n"); return 0; }
 
     for (int i = start; i < argc; i++) {
         if (!parents) {
             if (syscall2(SYS_mkdir, (int)argv[i], 0755) < 0) {
                 print("mkdir: failed: "); print(argv[i]); print("\n");
+                return 1;
             }
         } else {
             char tmp[PATH_MAX];
@@ -603,17 +767,20 @@ static void cmd_mkdir(int argc, char **argv) {
             }
         }
     }
+    return 0;
 }
 
-static void cmd_rmdir(int argc, char **argv) {
+static int cmd_rmdir(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (syscall1(SYS_rmdir, (int)argv[i]) < 0) {
             print("rmdir: failed: "); print(argv[i]); print("\n");
+            return 1;
         }
     }
+    return 0;
 }
 
-static void cmd_rm(int argc, char **argv) {
+static int cmd_rm(int argc, char **argv) {
     int rec = 0, force = 0, i = 1;
     while (i < argc && argv[i][0] == '-') {
         for (const char *f = argv[i] + 1; *f; f++) {
@@ -622,11 +789,12 @@ static void cmd_rm(int argc, char **argv) {
         }
         i++;
     }
-    if (i >= argc) { print("usage: rm [-rf] <path>...\n"); return; }
+    if (i >= argc) { print("usage: rm [-rf] <path>...\n"); return 0; }
     for (; i < argc; i++) rm_recursive(argv[i], rec, force);
+    return 0;
 }
 
-static void cmd_cp(int argc, char **argv) {
+static int cmd_cp(int argc, char **argv) {
     int rec = 0, i = 1;
     while (i < argc && argv[i][0] == '-') {
         for (const char *f = argv[i] + 1; *f; f++) {
@@ -634,7 +802,7 @@ static void cmd_cp(int argc, char **argv) {
         }
         i++;
     }
-    if (argc - i < 2) { print("usage: cp [-r] <src>... <dst>\n"); return; }
+    if (argc - i < 2) { print("usage: cp [-r] <src>... <dst>\n"); return 0; }
 
     const char *dst = argv[argc - 1];
     struct linux_stat dst_st;
@@ -649,10 +817,11 @@ static void cmd_cp(int argc, char **argv) {
         }
         cp_recursive(argv[i], final_dst, rec);
     }
+    return 0;
 }
 
-static void cmd_mv(int argc, char **argv) {
-    if (argc < 3) { print("usage: mv <src>... <dst>\n"); return; }
+static int cmd_mv(int argc, char **argv) {
+    if (argc < 3) { print("usage: mv <src>... <dst>\n"); return 0; }
     const char *dst = argv[argc - 1];
     struct linux_stat dst_st;
     int dst_is_dir = (syscall2(SYS_stat, (int)dst, (int)&dst_st) == 0 && S_ISDIR(dst_st.st_mode));
@@ -673,44 +842,50 @@ static void cmd_mv(int argc, char **argv) {
             print("mv: failed: "); print(argv[i]); print("\n");
         }
     }
+    return 0;
 }
 
-static void cmd_ln(int argc, char **argv) {
+static int cmd_ln(int argc, char **argv) {
     if (argc == 4 && str_eq(argv[1], "-s")) {
         if (syscall2(SYS_symlink, (int)argv[2], (int)argv[3]) < 0) {
             print("ln: symlink failed\n");
+            return 1;
         }
     } else {
         print("usage: ln -s <target> <linkname>\n");
     }
+    return 0;
 }
 
-static void cmd_chmod(int argc, char **argv) {
-    if (argc < 3) { print("usage: chmod <octal_mode> <file>...\n"); return; }
+static int cmd_chmod(int argc, char **argv) {
+    if (argc < 3) { print("usage: chmod <octal_mode> <file>...\n"); return 0; }
     int mode = parse_octal(argv[1]);
     for (int i = 2; i < argc; i++) {
         if (syscall2(SYS_chmod, (int)argv[i], mode) < 0) {
             print("chmod: failed: "); print(argv[i]); print("\n");
+            return 1;
         }
     }
+    return 0;
 }
 
-static void cmd_touch(int argc, char **argv) {
+static int cmd_touch(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         int fd = syscall3(SYS_open, (int)argv[i], O_WRONLY | O_CREAT, 0644);
         if (fd >= 0) syscall1(SYS_close, fd);
-        else { print("touch: failed: "); print(argv[i]); print("\n"); }
+        else { print("touch: failed: "); print(argv[i]); print("\n"); return 1; }
     }
+    return 0;
 }
 
-static void cmd_cat(int argc, char **argv) {
+static int cmd_cat(int argc, char **argv) {
     if (argc < 2) {
         char buf[512];
         int n;
         while ((n = syscall3(SYS_read, 0, (int)buf, sizeof(buf))) > 0) {
             syscall3(SYS_write, 1, (int)buf, n);
         }
-        return;
+        return 0;
     }
     for (int i = 1; i < argc; i++) {
         int fd = syscall3(SYS_open, (int)argv[i], O_RDONLY, 0);
@@ -722,13 +897,14 @@ static void cmd_cat(int argc, char **argv) {
         }
         syscall1(SYS_close, fd);
     }
+    return 0;
 }
 
-static void cmd_head(int argc, char **argv) {
+static int cmd_head(int argc, char **argv) {
     int lines = 10, idx = 1;
     if (argc > 2 && str_eq(argv[1], "-n")) { lines = parse_int(argv[2]); idx = 3; }
     int fd = (idx < argc) ? syscall3(SYS_open, (int)argv[idx], O_RDONLY, 0) : 0;
-    if (fd < 0) { print("head: cannot open file\n"); return; }
+    if (fd < 0) { print("head: cannot open file\n"); return 0; }
 
     char c;
     int count = 0;
@@ -737,13 +913,15 @@ static void cmd_head(int argc, char **argv) {
         if (c == '\n') count++;
     }
     if (fd > 0) syscall1(SYS_close, fd);
+
+    return 0;
 }
 
-static void cmd_grep(int argc, char **argv) {
-    if (argc < 2) { print("usage: grep <pattern> [file]\n"); return; }
+static int cmd_grep(int argc, char **argv) {
+    if (argc < 2) { print("usage: grep <pattern> [file]\n"); return 0; }
     const char *pat = argv[1];
     int fd = (argc > 2) ? syscall3(SYS_open, (int)argv[2], O_RDONLY, 0) : 0;
-    if (fd < 0) { print("grep: cannot open file\n"); return; }
+    if (fd < 0) { print("grep: cannot open file\n"); return 1; }
 
     char line[1024];
     int pos = 0;
@@ -762,6 +940,7 @@ static void cmd_grep(int argc, char **argv) {
         if (str_str(line, pat)) { print(line); print("\n"); }
     }
     if (fd > 0) syscall1(SYS_close, fd);
+    return 0;
 }
 
 static void print_mode(unsigned short m) {
@@ -780,7 +959,7 @@ static void print_mode(unsigned short m) {
     print(s);
 }
 
-static void cmd_ls(int argc, char **argv) {
+static int cmd_ls(int argc, char **argv) {
     int show_all = 0, long_fmt = 0, i = 1;
     while (i < argc && argv[i][0] == '-') {
         for (const char *f = argv[i] + 1; *f; f++) {
@@ -791,7 +970,7 @@ static void cmd_ls(int argc, char **argv) {
     }
     const char *path = (i < argc) ? argv[i] : ".";
     int fd = syscall3(SYS_open, (int)path, O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) { print("ls: cannot open "); print(path); print("\n"); return; }
+    if (fd < 0) { print("ls: cannot open "); print(path); print("\n"); return 1; }
 
     char buf[1024];
     int nread;
@@ -828,12 +1007,14 @@ static void cmd_ls(int argc, char **argv) {
     }
     if (!long_fmt) print("\n");
     syscall1(SYS_close, fd);
+
+    return 0;
 }
 
-static void cmd_ps(int argc, char **argv) {
+static int cmd_ps(int argc, char **argv) {
     (void)argc; (void)argv;
     int fd = syscall3(SYS_open, (int)"/proc", O_RDONLY | O_DIRECTORY, 0);
-    if (fd < 0) { print("ps: /proc not mounted\n"); return; }
+    if (fd < 0) { print("ps: /proc not mounted\n"); return 1; }
 
     print_pad("PID", 8);
     print("COMMAND\n");
@@ -871,30 +1052,34 @@ static void cmd_ps(int argc, char **argv) {
         }
     }
     syscall1(SYS_close, fd);
+    return 0;
 }
 
-static void cmd_mount(int argc, char **argv) {
-    if (argc < 4) { print("usage: mount <dev> <dir> <fstype> [opts]\n"); return; }
+static int cmd_mount(int argc, char **argv) {
+    if (argc < 4) { print("usage: mount <dev> <dir> <fstype> [opts]\n"); return 0; }
     const char *opts = (argc > 4) ? argv[4] : (const char *)0;
     if (syscall5(SYS_mount, (int)argv[1], (int)argv[2], (int)argv[3], 0, (int)opts) < 0) {
         print("mount failed\n");
     }
+    return 0;
 }
 
-static void cmd_umount(int argc, char **argv) {
-    if (argc < 2) { print("usage: umount <dir>\n"); return; }
-    if (syscall2(SYS_umount2, (int)argv[1], 0) < 0) print("umount failed\n");
+static int cmd_umount(int argc, char **argv) {
+    if (argc < 2) { print("usage: umount <dir>\n"); return 0; }
+    if (syscall2(SYS_umount2, (int)argv[1], 0) < 0) { print("umount failed\n"); return 1;}
+    return 0;
 }
 
-static void cmd_mknod(int argc, char **argv) {
-    if (argc < 5) { print("usage: mknod <path> <c|b> <major> <minor>\n"); return; }
+static int cmd_mknod(int argc, char **argv) {
+    if (argc < 5) { print("usage: mknod <path> <c|b> <major> <minor>\n"); return 0; }
     int mode = 0666 | (argv[2][0] == 'b' ? S_IFBLK : S_IFCHR);
     int dev = ((parse_int(argv[3]) & 0xff) << 8) | (parse_int(argv[4]) & 0xff);
-    if (syscall3(SYS_mknod, (int)argv[1], mode, dev) < 0) print("mknod failed\n");
+    if (syscall3(SYS_mknod, (int)argv[1], mode, dev) < 0) {print("mknod failed\n"); return 1;}
+    return 0;
 }
 
-static void cmd_chroot(int argc, char **argv) {
-    if (argc < 2) { print("usage: chroot <dir> [cmd...]\n"); return; }
+static int cmd_chroot(int argc, char **argv) {
+    if (argc < 2) { print("usage: chroot <dir> [cmd...]\n"); return 0; }
     int pid = syscall0(SYS_fork);
     if (pid == 0) {
         if (syscall1(SYS_chroot, (int)argv[1]) < 0 || syscall1(SYS_chdir, (int)"/") < 0) {
@@ -911,49 +1096,93 @@ static void cmd_chroot(int argc, char **argv) {
         int status = 0;
         while (syscall3(SYS_waitpid, pid, (int)&status, 0) != pid) {}
     }
+    return 0;
 }
 
-static void cmd_kill(int argc, char **argv) {
+static int cmd_kill(int argc, char **argv) {
     int sig = 15, idx = 1;
     if (argc > 2 && argv[1][0] == '-') { sig = parse_int(argv[1] + 1); idx = 2; }
-    if (idx >= argc) { print("usage: kill [-sig] <pid>\n"); return; }
-    if (syscall2(SYS_kill, parse_int(argv[idx]), sig) < 0) print("kill failed\n");
+    if (idx >= argc) { print("usage: kill [-sig] <pid>\n"); return 0; }
+    if (syscall2(SYS_kill, parse_int(argv[idx]), sig) < 0) { print("kill failed\n"); return 1; }
+    return 0;
 }
 
-static void cmd_export(int argc, char **argv) {
+static int cmd_export(int argc, char **argv) {
     if (argc < 2) {
         for (int i = 0; i < env_count; i++) { print(env_storage[i]); print("\n"); }
-        return;
+        return 0;
     }
     for (int i = 1; i < argc; i++) env_set(argv[i]);
+    return 0;
 }
 
-static void cmd_unset(int argc, char **argv) {
+static int cmd_unset(int argc, char **argv) {
     for (int i = 1; i < argc; i++) env_unset(argv[i]);
+    return 0;
 }
 
-static void cmd_source(int argc, char **argv) {
-    if (argc < 2) { print("usage: source <script>\n"); return; }
-    int fd = syscall3(SYS_open, (int)argv[1], O_RDONLY, 0);
-    if (fd < 0) { print("source: cannot open "); print(argv[1]); print("\n"); return; }
+static int cmd_shift(int argc, char **argv) {
+    int n = (argc > 1) ? parse_int(argv[1]) : 1;
+    if (n < 0 || n > script_argc) return 1;
+    for (int i = 1; i + n <= script_argc; i++) {
+        script_argv[i] = script_argv[i + n];
+    }
+    script_argc -= n;
+    return 0;
+}
 
-    char line[512];
+static int run_script_file(const char *path) {
+    int fd = syscall3(SYS_open, (int)path, O_RDONLY, 0);
+    if (fd < 0) {
+        print("cannot open script: "); print(path); print("\n");
+        return 1;
+    }
+
+    char line[LINE_MAX];
     int pos = 0;
     char c;
     while (syscall3(SYS_read, fd, (int)&c, 1) == 1) {
-        if (c == '\n' || pos == sizeof(line) - 1) {
+        if (c == '\r') continue;
+        if (c == '\n') {
+            if (pos > 0 && line[pos - 1] == '\\') {
+                pos--;
+                continue;
+            }
             line[pos] = '\0';
             dispatch(line);
             pos = 0;
-        } else if (c != '\r') {
+        } else if (pos < (int)sizeof(line) - 1) {
             line[pos++] = c;
         }
     }
     if (pos > 0) { line[pos] = '\0'; dispatch(line); }
     syscall1(SYS_close, fd);
+    return last_status;
 }
 
-static void cmd_dmesg(int argc, char **argv) {
+static int cmd_source(int argc, char **argv) {
+    if (argc < 2) { print("usage: source <script> [args...]\n"); return 1; }
+
+    const char *saved_argv[MAX_ARGS];
+    int saved_argc = script_argc;
+    for (int i = 0; i <= script_argc; i++) saved_argv[i] = script_argv[i];
+
+    script_argv[0] = argv[1];
+    if (argc > 2) {
+        script_argc = 0;
+        for (int i = 2; i < argc && script_argc < MAX_ARGS - 1; i++) {
+            script_argv[++script_argc] = argv[i];
+        }
+    }
+
+    int ret = run_script_file(argv[1]);
+
+    script_argc = saved_argc;
+    for (int i = 0; i <= saved_argc; i++) script_argv[i] = saved_argv[i];
+    return ret;
+}
+
+static int cmd_dmesg(int argc, char **argv) {
     (void)argc; (void)argv;
     static char klog[8192];
     int n = syscall3(SYS_syslog, SYSLOG_ACTION_READ_ALL, (int)klog, sizeof(klog) - 1);
@@ -961,6 +1190,7 @@ static void cmd_dmesg(int argc, char **argv) {
         syscall3(SYS_write, 1, (int)klog, n);
         if (klog[n - 1] != '\n') print("\n");
     }
+    return 0;
 }
 
 static void do_power(int cmd, const char *msg) {
@@ -971,15 +1201,15 @@ static void do_power(int cmd, const char *msg) {
     for (;;) syscall0(SYS_pause);
 }
 
-static void cmd_sync(int argc, char **argv)     { (void)argc; (void)argv; syscall0(SYS_sync); }
-static void cmd_reboot(int argc, char **argv)   { (void)argc; (void)argv; do_power(LINUX_REBOOT_CMD_RESTART, "Rebooting...\n"); }
-static void cmd_halt(int argc, char **argv)     { (void)argc; (void)argv; do_power(LINUX_REBOOT_CMD_HALT, "Halting...\n"); }
-static void cmd_poweroff(int argc, char **argv) { (void)argc; (void)argv; do_power(LINUX_REBOOT_CMD_POWER_OFF, "Powering off...\n"); }
+static int cmd_sync(int argc, char **argv)     { (void)argc; (void)argv; syscall0(SYS_sync); return 0; }
+static int cmd_reboot(int argc, char **argv)   { (void)argc; (void)argv; do_power(LINUX_REBOOT_CMD_RESTART, "Rebooting...\n"); return 0; }
+static int cmd_halt(int argc, char **argv)     { (void)argc; (void)argv; do_power(LINUX_REBOOT_CMD_HALT, "Halting...\n"); return 0; }
+static int cmd_poweroff(int argc, char **argv) { (void)argc; (void)argv; do_power(LINUX_REBOOT_CMD_POWER_OFF, "Powering off...\n"); return 0; }
 
 struct command {
     const char *name;
     const char *desc;
-    void (*fn)(int argc, char **argv);
+    int (*fn)(int argc, char **argv);
 };
 
 static const struct command commands[] = {
@@ -1019,28 +1249,29 @@ static const struct command commands[] = {
     { (char *)0,  (char *)0,                           0            }
 };
 
-static void cmd_help(int argc, char **argv) {
+static int cmd_help(int argc, char **argv) {
     (void)argc; (void)argv;
     print("Built-in commands (supports <, >, >>, and |):\n");
     for (int i = 0; commands[i].name; i++) {
         print("  "); print_pad(commands[i].name, 10);
         print("- "); print(commands[i].desc); print("\n");
     }
+    return 0;
 }
 
 /* --- Command Execution with Redirection & Pipes --- */
-static void exec_single(int argc, char **argv) {
+static void exec_single(int argc, char **argv, const char *was_quoted) {
     char *in_file = 0, *out_file = 0;
     int append = 0;
     int clean_argc = 0;
     char *clean_argv[MAX_ARGS];
 
     for (int i = 0; i < argc; i++) {
-        if (str_eq(argv[i], "<") && i + 1 < argc) {
+        if (!was_quoted[i] && str_eq(argv[i], "<") && i + 1 < argc) {
             in_file = argv[++i];
-        } else if (str_eq(argv[i], ">") && i + 1 < argc) {
+        } else if (!was_quoted[i] && str_eq(argv[i], ">") && i + 1 < argc) {
             out_file = argv[++i]; append = 0;
-        } else if (str_eq(argv[i], ">>") && i + 1 < argc) {
+        } else if (!was_quoted[i] && str_eq(argv[i], ">>") && i + 1 < argc) {
             out_file = argv[++i]; append = 1;
         } else {
             clean_argv[clean_argc++] = argv[i];
@@ -1049,16 +1280,39 @@ static void exec_single(int argc, char **argv) {
     clean_argv[clean_argc] = (char *)0;
     if (clean_argc == 0) return;
 
-    /* Parent-state built-ins (when not redirected) */
-/* Parent-state built-ins (when not redirected) */
     if (!in_file && !out_file) {
-        if (str_eq(clean_argv[0], "cd"))       { cmd_cd(clean_argc, clean_argv); return; }
-        if (str_eq(clean_argv[0], "export"))   { cmd_export(clean_argc, clean_argv); return; }
-        if (str_eq(clean_argv[0], "unset"))    { cmd_unset(clean_argc, clean_argv); return; }
-        if (str_eq(clean_argv[0], "source"))   { cmd_source(clean_argc, clean_argv); return; }
+        int all_assign = 1;
+        for (int i = 0; i < clean_argc; i++) {
+            if (!is_valid_var_assign(clean_argv[i])) { all_assign = 0; break; }
+        }
+        if (all_assign) {
+            for (int i = 0; i < clean_argc; i++) env_set(clean_argv[i]);
+            last_status = 0;
+            return;
+        }
+    }
+
+    if (!in_file && !out_file) {
+        if (str_eq(clean_argv[0], "cd"))       { last_status = cmd_cd(clean_argc, clean_argv); return; }
+        if (str_eq(clean_argv[0], "export"))   { last_status = cmd_export(clean_argc, clean_argv); return; }
+        if (str_eq(clean_argv[0], "unset"))    { last_status = cmd_unset(clean_argc, clean_argv); return; }
+        if (str_eq(clean_argv[0], "shift"))    { last_status = cmd_shift(clean_argc, clean_argv); return; }
+        if (str_eq(clean_argv[0], "source") || str_eq(clean_argv[0], ".")) {
+            last_status = cmd_source(clean_argc, clean_argv);
+            return;
+        }
         if (str_eq(clean_argv[0], "reboot"))   { cmd_reboot(clean_argc, clean_argv); return; }
         if (str_eq(clean_argv[0], "halt"))     { cmd_halt(clean_argc, clean_argv); return; }
         if (str_eq(clean_argv[0], "poweroff")) { cmd_poweroff(clean_argc, clean_argv); return; }
+        if (str_eq(clean_argv[0], "exit")) {
+            int code = (clean_argc > 1) ? parse_int(clean_argv[1]) : last_status;
+            if (syscall0(SYS_getpid) == 1) {
+                print("exit: refusing to exit PID 1 (use reboot/halt/poweroff)\n");
+                last_status = 1;
+                return;
+            }
+            syscall1(SYS_exit, code);
+        }
     }
 
     int pid = syscall0(SYS_fork);
@@ -1079,26 +1333,35 @@ static void exec_single(int argc, char **argv) {
 
         for (int i = 0; commands[i].name; i++) {
             if (str_eq(clean_argv[0], commands[i].name)) {
-                commands[i].fn(clean_argc, clean_argv);
-                syscall1(SYS_exit, 0);
+                syscall1(SYS_exit, commands[i].fn(clean_argc, clean_argv));
             }
         }
         exec_binary(clean_argv);
     } else if (pid > 0) {
         int status = 0;
         while (syscall3(SYS_waitpid, pid, (int)&status, 0) != pid) {}
+        if ((status & 0x7f) != 0) {
+            last_status = 128 + (status & 0x7f);
+        } else {
+            last_status = (status >> 8) & 0xff;
+        }
+    } else {
+        last_status = 1;
     }
 }
 
-static void dispatch(char *line) {
+static void dispatch(const char *line) {
     char *argv[MAX_ARGS];
-    int argc = parse_args(line, argv);
+    char was_quoted[MAX_ARGS];
+    char arg_pool[ARG_POOL_MAX];
+
+    int argc = parse_args(line, argv, was_quoted, arg_pool, sizeof(arg_pool));
     if (argc == 0) return;
 
     /* Check for pipe */
     int pipe_idx = -1;
     for (int i = 0; i < argc; i++) {
-        if (str_eq(argv[i], "|")) { pipe_idx = i; break; }
+        if (!was_quoted[i] && str_eq(argv[i], "|")) { pipe_idx = i; break; }
     }
 
     if (pipe_idx > 0 && pipe_idx < argc - 1) {
@@ -1111,8 +1374,8 @@ static void dispatch(char *line) {
             syscall1(SYS_close, pfd[0]);
             syscall1(SYS_close, pfd[1]);
             argv[pipe_idx] = (char *)0;
-            exec_single(pipe_idx, argv);
-            syscall1(SYS_exit, 0);
+            exec_single(pipe_idx, argv, was_quoted);
+            syscall1(SYS_exit, last_status);
         }
 
         int pid2 = syscall0(SYS_fork);
@@ -1120,8 +1383,8 @@ static void dispatch(char *line) {
             syscall2(SYS_dup2, pfd[0], 0);
             syscall1(SYS_close, pfd[0]);
             syscall1(SYS_close, pfd[1]);
-            exec_single(argc - pipe_idx - 1, &argv[pipe_idx + 1]);
-            syscall1(SYS_exit, 0);
+            exec_single(argc - pipe_idx - 1, &argv[pipe_idx + 1], &was_quoted[pipe_idx + 1]);
+            syscall1(SYS_exit, last_status);
         }
 
         syscall1(SYS_close, pfd[0]);
@@ -1132,14 +1395,14 @@ static void dispatch(char *line) {
         return;
     }
 
-    exec_single(argc, argv);
+    exec_single(argc, argv, was_quoted);
 }
 
-/* --- Boot Initialization --- */
 static void mount_early_fs(void) {
     syscall2(SYS_mkdir, (int)"/proc", 0555);
     syscall2(SYS_mkdir, (int)"/dev",  0755);
     syscall2(SYS_mkdir, (int)"/tmp",  0777);
+    syscall2(SYS_mkdir, (int)"/root", 0700);
     syscall5(SYS_mount, (int)"proc", (int)"/proc", (int)"proc", 0, 0);
 }
 
@@ -1158,24 +1421,46 @@ static void run_rc_script(void) {
     if (syscall2(SYS_access, (int)"/etc/rc", X_OK) == 0) {
         print("Running /etc/rc...\n");
         char *rc_argv[] = { "/etc/rc", (char *)0 };
-        exec_single(1, rc_argv);
+        char q[1] = { 0 };
+        exec_single(1, rc_argv, q);
     }
 }
 
-void _start(void) {
-    char buf[512];
+int c_main(int argc, char **argv, char **envp) {
+    int my_pid = syscall0(SYS_getpid);
+    script_argv[0] = (argc > 0 && argv[0]) ? argv[0] : "init";
+    init_env(envp);
 
-    init_env();
-    mount_early_fs();
-    mount_source_volume();
-    run_rc_script();
+    /* Non-PID-1 invocation: script interpreter (#!/init) or subshell */
+    if (my_pid != 1) {
+        if (argc >= 3 && str_eq(argv[1], "-c")) {
+            script_argv[0] = argv[0];
+            script_argc = 0;
+            dispatch(argv[2]);
+            return last_status;
+        }
+        if (argc >= 2) {
+            script_argv[0] = argv[1];
+            script_argc = 0;
+            for (int i = 2; i < argc && script_argc < MAX_ARGS - 1; i++) {
+                script_argv[++script_argc] = argv[i];
+            }
+            return run_script_file(argv[1]);
+        }
+    } else {
+        mount_early_fs();
+        mount_source_volume();
+        run_rc_script();
 
-    print("\nBUDBOOT INIT SHELL (PID 1)\n");
-    print("Type 'help' for available commands.\n\n");
+        print("\nBUDBOOT INIT SHELL (PID 1)\n");
+        print("Type 'help' for available commands.\n\n");
+    }
 
+    char buf[LINE_MAX];
     for (;;) {
         char cwd[PATH_MAX];
         reap_zombies();
+
         print("init:");
         if (syscall2(SYS_getcwd, (int)cwd, sizeof(cwd)) > 0) {
             print(cwd);
@@ -1183,8 +1468,10 @@ void _start(void) {
             print("?");
         }
         print("# ");
+
         int n = syscall3(SYS_read, 0, (int)buf, sizeof(buf) - 1);
         if (n <= 0) {
+            if (my_pid != 1) return last_status; /* EOF in subshell */
             syscall0(SYS_pause);
             continue;
         }
