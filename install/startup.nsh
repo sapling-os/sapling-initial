@@ -1,12 +1,14 @@
-# One of the goals was to minimize the number of firmware commands used in favor of compiled binaries. Below is a list of all firmware commands used:
-# comp
-# if
-# %lasterror%
-# echo (only in the event of an error)
-# exit
-# cls (not planned in final build, only for testing)
+for %d in fs0 fs1 fs2 fs3 fs4 fs5 fs6 fs7 fs8 fs9 then
+	if exists %d:\bootstrap-seeds then
+		%d:
+		goto bootstrap_volume_found
+	endif
+endfor
 
-FS0:
+echo "Bootstrap-seeds not found. Please restart installation"
+exit /b 1
+
+:bootstrap_volume_found
 
 if not exists bootstrap-seeds then
 	echo "Bootstrap-seeds not found. Please restart installation"

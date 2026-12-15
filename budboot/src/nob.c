@@ -66,6 +66,16 @@ static bool build_all(Nob_Cmd *cmd) {
         "sif console mode 020666\n"
         "mknod ttyS0 c 4 64\n"
         "sif ttyS0 mode 020666\n"
+        "mknod tty0 c 4 0\n"
+        "sif tty0 mode 020666\n"
+        "mknod hda b 3 0\n"
+        "sif hda mode 060600\n"
+        "mknod hda1 b 3 1\n"
+        "sif hda1 mode 060600\n"
+        "mknod sda b 8 0\n"
+        "sif sda mode 060600\n"
+        "mknod sda1 b 8 1\n"
+        "sif sda1 mode 060600\n"
         "quit\n"
         "EOF"
     );
@@ -106,7 +116,6 @@ int main(int argc, char **argv) {
             "-drive", "if=pflash,format=qcow2,file=build/OVMF_VARS_4M.qcow2",
             "-drive", "format=raw,file=fat:rw:esp/",
             "-serial", "stdio",
-            "-display", "none"
         );
         if (!nob_cmd_run_sync_and_reset(&cmd)) return 1;
     }

@@ -1,0 +1,330 @@
+diff --git a/M2libc/amd64/uefi/bootstrap.c b/M2libc/amd64/uefi/bootstrap.c
+index 678b1bf..077e12b 100644
+--- a/M2libc/amd64/uefi/bootstrap.c
++++ b/M2libc/amd64/uefi/bootstrap.c
+@@ -55,10 +55,12 @@ enum
+ 	EFI_FILE_MODE_WRITE = 2,
+ 	EFI_FILE_READ_ONLY = 1,
+ 	EFI_ALLOCATE_ANY_PAGES = 0,
++	EFI_ALLOCATE_MAX_ADDRESS = 1,
+ 	EFI_LOADER_DATA = 2,
+ };
+ 
+ void exit(unsigned value);
++void fputs(char* s, FILE* f);
+ 
+ void* _image_handle;
+ void* _root_device;
+@@ -258,13 +260,14 @@ char _read(FILE* f, unsigned size, FUNCTION read)
+ 	    ":_read_end");
+ }
+ 
+-long _write(FILE* f, unsigned size, char c, FUNCTION write)
++long _write(FILE* f, unsigned size, char* buffer, FUNCTION write)
+ {
+-	/* fout->write(fout, &size, &c) */
++	/* fout->write(fout, &size, buffer) */
+ 	asm("lea_rcx,[rbp+DWORD] %-8"
+ 	    "mov_rcx,[rcx]"
+ 	    "lea_rdx,[rbp+DWORD] %-16"
+ 	    "lea_r8,[rbp+DWORD] %-24"
++	    "mov_r8,[r8]"
+ 	    "lea_rax,[rbp+DWORD] %-32"
+ 	    "mov_rax,[rax]"
+ 	    "push_rsp"
+@@ -275,8 +278,9 @@ long _write(FILE* f, unsigned size, char c, FUNCTION write)
+ 	    "mov_rsp,[rsp+BYTE] %40");
+ }
+ 
+-void _write_stdout(void* con_out, int c, FUNCTION output_string)
++void _write_stdout(void* con_out, long c, FUNCTION output_string)
+ {
++	c = c & 0xFFFF;
+ 	asm("lea_rcx,[rbp+DWORD] %-8"
+ 	    "mov_rcx,[rcx]"
+ 	    "lea_rdx,[rbp+DWORD] %-16"
+@@ -290,6 +294,29 @@ void _write_stdout(void* con_out, int c, FUNCTION output_string)
+ 	    "mov_rsp,[rsp+BYTE] %40");
+ }
+ 
++char* _write_buffer;
++unsigned _write_buffer_count;
++struct efi_file_protocol* _write_buffer_file;
++
++void _flush_write_buffer()
++{
++	long status;
++	if(0 == _write_buffer_count) return;
++	if((0 == _write_buffer) || (0 == _write_buffer_file))
++	{
++		fputs("M2.efi: no write buffer\n", stderr);
++		exit(EXIT_FAILURE);
++	}
++	status = _write(_write_buffer_file, _write_buffer_count, _write_buffer, _write_buffer_file->write);
++	if(0 != status)
++	{
++		fputs("M2.efi: write error\n", stderr);
++		exit(EXIT_FAILURE);
++	}
++	_write_buffer_count = 0;
++	_write_buffer_file = NULL;
++}
++
+ void* _open_protocol(void* handle, struct efi_guid* protocol, void* agent_handle, void* controller_handle, long attributes, FUNCTION open_protocol)
+ {
+ 	asm("lea_rcx,[rbp+DWORD] %-8"
+@@ -379,7 +406,7 @@ FILE* _open(void* _rootdir, char* name, long mode, long attributes, FUNCTION ope
+ 	    "pop_rax");
+ }
+ 
+-FILE* _close(FILE* f, FUNCTION close)
++long _close(FILE* f, FUNCTION close)
+ {
+ 	asm("lea_rcx,[rbp+DWORD] %-8"
+ 	    "mov_rcx,[rcx]"
+@@ -456,7 +483,7 @@ unsigned fread(char* buffer, unsigned size, unsigned count, FILE* f) {
+ 
+ void fputc(char c, FILE* f)
+ {
+-	unsigned size = 1;
++	struct efi_file_protocol* file = f;
+ 	/* In UEFI StdErr might not be printing stuff to console, so just use stdout */
+ 	if(f == stdout || f == stderr)
+ 	{
+@@ -467,8 +494,17 @@ void fputc(char c, FILE* f)
+ 		}
+ 		return;
+ 	}
+-	struct efi_file_protocol* file = f;
+-	_write(file, size, c, file->write);
++	if(file != _write_buffer_file)
++	{
++		_flush_write_buffer();
++		_write_buffer_file = file;
++	}
++	_write_buffer[_write_buffer_count] = c;
++	_write_buffer_count = _write_buffer_count + 1;
++	if(65536 == _write_buffer_count)
++	{
++		_flush_write_buffer();
++	}
+ }
+ 
+ unsigned fwrite(char* buffer, unsigned size, unsigned count, FILE* f) {
+@@ -504,7 +540,6 @@ FILE* fopen(char* filename, char* mode)
+ {
+ 	char* wide_filename = _posix_path_to_uefi(filename);
+ 	FILE* f;
+-	long status;
+ 	if('w' == mode[0])
+ 	{
+ 		long mode = 1 << 63; /* EFI_FILE_MODE_CREATE = 0x8000000000000000 */
+@@ -515,12 +550,33 @@ FILE* fopen(char* filename, char* mode)
+ 	{       /* Everything else is a read */
+ 		f = _open(_rootdir, wide_filename, EFI_FILE_MODE_READ, EFI_FILE_READ_ONLY, _rootdir->open);
+ 	}
++	if(0 == f)
++	{
++		fputs("M2.efi: unable to open ", stdout);
++		fputs(filename, stdout);
++		fputs("\n", stdout);
++		exit(EXIT_FAILURE);
++	}
+ 	return f;
+ }
+ 
+ int fclose(FILE* stream)
+ {
+ 	struct efi_file_protocol* file = stream;
++	long status;
++	if(file == _write_buffer_file)
++	{
++		_flush_write_buffer();
++		status = _close(file, file->flush);
++		if(0 != status)
++		{
++			fputs("M2.efi: file flush error\n", stderr);
++			exit(EXIT_FAILURE);
++		}
++		/* TODO: Close is suspected to hang on real hardware after large
++		 * writes. This handle is intentionally leaked until root-caused. */
++		return 0;
++	}
+ 	return _close(file, file->close);
+ }
+ 
+@@ -530,7 +586,12 @@ void* malloc(int size)
+ 	if(NULL == _brk_ptr)
+ 	{
+ 		unsigned pages = PAGE_NUM; /* 64 MiB = 16384 * 4 KiB pages */
+-		_malloc_ptr = _allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, _malloc_ptr, _system->boot_services->allocate_pages);
++		_malloc_ptr = 0xFFFFF000;
++		_malloc_ptr = _allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA, pages, _malloc_ptr, _system->boot_services->allocate_pages);
++		if(_malloc_ptr == 0)
++		{
++			_malloc_ptr = _allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, _malloc_ptr, _system->boot_services->allocate_pages);
++		}
+ 		if(_malloc_ptr == 0)
+ 		{
+ 			return 0;
+@@ -577,33 +638,86 @@ void exit(unsigned value)
+ 	goto FUNCTION__exit;
+ }
+ 
+-void _posix_path_to_uefi(char *narrow_string)
++char* _posix_path_to_uefi(char *narrow_string)
+ {
+-	unsigned length = strlen(narrow_string) + 1;
+-	char *wide_string = calloc(length, 2);
+-	unsigned i;
+-	for(i = 0; i < length; i = i + 1)
++	unsigned length = strlen(narrow_string);
++	unsigned i = 0;
++	unsigned out = 0;
++	char *wide_string = calloc(length + 1, 2);
++
++	while(i < length && (narrow_string[i] == '/' || narrow_string[i] == '\\')) i = i + 1;
++
++	while(i < length)
+ 	{
+-		if(narrow_string[i] == '/')
++		if(narrow_string[i] == '/' || narrow_string[i] == '\\')
++		{
++			i = i + 1;
++		}
++		else if(narrow_string[i] == '.')
+ 		{
+-			wide_string[2 * i] = '\\';
++			if((i + 1) >= length || narrow_string[i + 1] == '/' || narrow_string[i + 1] == '\\')
++			{
++				i = i + 1;
++			}
++			else if(narrow_string[i + 1] == '.')
++			{
++				if((i + 2) >= length || narrow_string[i + 2] == '/' || narrow_string[i + 2] == '\\')
++				{
++					if(out > 0)
++					{
++						if(wide_string[2 * (out - 1)] == '\\') out = out - 1;
++						while(out > 0 && wide_string[2 * (out - 1)] != '\\') out = out - 1;
++						if(out > 0) out = out - 1;
++					}
++					i = i + 2;
++				}
++				else
++				{
++					wide_string[2 * out] = narrow_string[i];
++					out = out + 1;
++					i = i + 1;
++				}
++			}
++			else
++			{
++				wide_string[2 * out] = narrow_string[i];
++				out = out + 1;
++				i = i + 1;
++			}
+ 		}
+ 		else
+ 		{
+-			wide_string[2 * i] = narrow_string[i];
++			wide_string[2 * out] = narrow_string[i];
++			out = out + 1;
++			i = i + 1;
++		}
++
++		if(i < length && (narrow_string[i] == '/' || narrow_string[i] == '\\'))
++		{
++			if(out > 0 && wide_string[2 * (out - 1)] != '\\')
++			{
++				wide_string[2 * out] = '\\';
++				out = out + 1;
++			}
++			i = i + 1;
+ 		}
+ 	}
++
++	if(out > 0 && wide_string[2 * (out - 1)] == '\\') out = out - 1;
++	wide_string[2 * out] = 0;
+ 	return wide_string;
+ }
+ 
+ char* wide2string(char *wide_string, unsigned length)
+ {
+ 	unsigned i;
+-	char *narrow_string = calloc(length, 1);
+-	for(i = 0; i < length; i = i + 1)
++	unsigned chars = length / 2;
++	char *narrow_string = calloc(chars + 1, 1);
++	for(i = 0; i < chars; i = i + 1)
+ 	{
+ 		narrow_string[i] = wide_string[2 * i];
+ 	}
++	narrow_string[chars] = 0;
+ 	return narrow_string;
+ }
+ 
+@@ -656,11 +770,29 @@ void process_load_options(char* load_options)
+ 
+ void _init()
+ {
++	fputs("I0\n", stdout);
+ 	/* Allocate user stack, UEFI stack is not big enough for compilers */
+ 	__user_stack = malloc(USER_STACK_SIZE);
++	if(0 == __user_stack)
++	{
++		fputs("M2.efi: no user stack\n", stderr);
++		exit(EXIT_FAILURE);
++	}
+ 	_malloc_start = __user_stack;
+ 	/* Go to the other end of allocated memory, as stack grows downwards)*/
+ 	__user_stack = __user_stack + USER_STACK_SIZE;
++	fputs("I1\n", stdout);
++
++	/* Buffer file writes so real hardware does not need one UEFI call per byte */
++	_write_buffer = calloc(1, 65536);
++	if(0 == _write_buffer)
++	{
++		fputs("M2.efi: no write buffer\n", stderr);
++		exit(EXIT_FAILURE);
++	}
++	_write_buffer_count = 0;
++	_write_buffer_file = NULL;
++	fputs("I2\n", stdout);
+ 
+ 	/* Process command line arguments */
+ 	EFI_LOADED_IMAGE_PROTOCOL_GUID = calloc(1, sizeof(struct efi_guid));
+@@ -668,10 +800,15 @@ void _init()
+ 	/* We want to add 0xA0003F8E but M2 treats 32-bit values as negatives, in order to
+ 	 * have the same behaviour on 32-bit systems, so restrict to 31-bit constants */
+ 	EFI_LOADED_IMAGE_PROTOCOL_GUID->data2 = (0x3B7269C9 << 32) + 0x50003F8E + 0x50000000;
++	fputs("I3\n", stdout);
+ 
+ 	struct efi_loaded_image_protocol* image = _open_protocol(_image_handle, EFI_LOADED_IMAGE_PROTOCOL_GUID, _image_handle, 0, EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL, _system->boot_services->open_protocol);
++	fputs("I4a\n", stdout);
+ 	char* load_options = wide2string(image->load_options, image->load_options_size);
++	fputs("I4b\n", stdout);
++	fputs("I5a\n", stdout);
+ 	process_load_options(load_options);
++	fputs("I5b\n", stdout);
+ 
+ 	EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID = calloc(1, sizeof(struct efi_guid));
+ 	EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID->data1 = (0x11D26459 << 32) + 0x564E5B22 + 0x40000000;
+@@ -680,6 +817,7 @@ void _init()
+ 	_root_device = image->device;
+ 	struct efi_simple_file_system_protocol* rootfs = _open_protocol(_root_device, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, _image_handle, 0, EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL, _system->boot_services->open_protocol);
+ 	_rootdir = _open_volume(rootfs, rootfs->open_volume);
++	fputs("I6\n", stdout);
+ }
+ 
+ void _cleanup()
+
+diff --git a/install/stage0-uefi/amd64/cc_amd64.M1 b/install/stage0-uefi/amd64/cc_amd64.M1
+--- a/amd64/cc_amd64.M1
++++ b/amd64/cc_amd64.M1
+@@ -344,4 +344,5 @@
+     mov_rax, %0x800000
+     call %malloc
++    mov_rax,[rip+DWORD] %malloc_pointer
+     mov_[rip+DWORD],rax %user_stack
+     call %exit_uefi_stack
