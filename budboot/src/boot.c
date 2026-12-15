@@ -52,6 +52,7 @@ static void fill_screen_info_from_gop(EFI_BOOT_SERVICES* bs, linux_screen_info* 
     if (gop->Mode->FrameBufferBase > 0xFFFFFFFFULL) return; // make sure it's 32 bits
 
     si->orig_video_isVGA = VIDEO_TYPE_VLFB;
+    si->capabilities    |= 2;
     si->lfb_width        = (uint16_t)info->HorizontalResolution;
     si->lfb_height       = (uint16_t)info->VerticalResolution;
     si->lfb_depth        = 32;
@@ -410,7 +411,7 @@ EFI_STATUS _start(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *st) {
     memset(bp, 0, sizeof(linux_boot_params));
 
     char* cmdline_dst = (char*)(UINTN)(zp_addr + EFI_PAGE_SIZE);
-    const char* cmdline = "console=ttyS0 root=/dev/ram0 rw ramdisk_size=8192 init=/bin/init";
+    const char* cmdline = "console=ttyS0,115200n8 console=tty0 root=/dev/ram0 rw ramdisk_size=8192 init=/bin/init";
     UINTN cmd_len = 0;
     while (cmdline[cmd_len]) {
         cmdline_dst[cmd_len] = cmdline[cmd_len];

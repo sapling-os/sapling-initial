@@ -241,7 +241,19 @@ tcc KF -o /linux \
     drivers/net/loopback.c \
     drivers/net/dummy.c \
     drivers/net/auto_irq.c \
-    drivers/video/vgacon.c \
+    drivers/video/dummycon.c \
+    drivers/video/fbmem.c \
+    drivers/video/fbcmap.c \
+    drivers/video/modedb.c \
+    drivers/video/fbcon.c \
+    drivers/video/fbcon-cfb8.c \
+    drivers/video/fbcon-cfb16.c \
+    drivers/video/fbcon-cfb24.c \
+    drivers/video/fbcon-cfb32.c \
+    drivers/video/fonts.c \
+    drivers/video/font_8x8.c \
+    drivers/video/font_8x16.c \
+    drivers/video/vesafb.c \
     arch/i386/mm/init.c \
     arch/i386/mm/fault.c \
     arch/i386/mm/ioremap.c \
