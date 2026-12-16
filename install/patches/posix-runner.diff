@@ -11,7 +11,7 @@ diff --git a/M2libc/uefi/fcntl.c b/M2libc/uefi/fcntl.c
 +		mode = EFI_FILE_MODE_WRITE;
 +	}
 diff --git a/posix-runner/posix-runner.c b/posix-runner/posix-runner.c
-index 74a7bba..c8dc327 100644
+index 74a7bba..7aefd5d 100644
 --- a/posix-runner/posix-runner.c
 +++ b/posix-runner/posix-runner.c
 @@ -57,6 +57,8 @@ struct process* current_process;
@@ -231,7 +231,28 @@ index 74a7bba..c8dc327 100644
          current_process->envc += 1;
      }
      current_process->envp = calloc(current_process->envc + 1, sizeof(char *));
-@@ -218,7 +370,7 @@ int sys_lseek(int fd, int offset, int whence, void, void, void)
+@@ -185,4 +337,19 @@
++unsigned tcc_reads;
+ int sys_read(int fd, char* buf, unsigned count, void, void, void)
+ {
+-    return read(current_process->fd_map[fd], buf, count);
++    struct efi_file_protocol* f = current_process->fd_map[fd];
++    unsigned requested = count;
++    unsigned status = __uefi_3(f, &count, buf, f->read);
++    if (status != EFI_SUCCESS) {
++        fputs("UEFI read failed on fd ", stderr);
++        fputs(int2str(fd, 10, FALSE), stderr);
++        fputs("\n", stderr);
++        exit(6);
++    }
++    /* TinyCC requests 8 KiB. Limit progress output to eight dots. */
++    if ((requested == 8192) && (tcc_reads < 256)) {
++        tcc_reads += 1;
++        if ((tcc_reads % 32) == 0) write(STDERR_FILENO, ".", 1);
++    }
++    return count;
+ }
+@@ -218,7 +385,7 @@ int sys_lseek(int fd, int offset, int whence, void, void, void)
      return lseek(current_process->fd_map[fd], offset, whence);
  }
  
@@ -240,7 +261,7 @@ index 74a7bba..c8dc327 100644
  {
      if (current_process->brk == NULL) {
          current_process->brk = _brk;
-@@ -240,8 +392,13 @@ int sys_access(char* pathname, int mode, void, void, void, void)
+@@ -240,8 +407,13 @@ int sys_access(char* pathname, int mode, void, void, void, void)
  
  int sys_fork(void, void, void, void, void, void)
  {
@@ -255,7 +276,7 @@ index 74a7bba..c8dc327 100644
      current_process->forked = TRUE;
  
      current_process->saved_stack.length = current_process->stack - current_process->saved_stack_pointer;
-@@ -338,9 +495,10 @@ void sys_exit(unsigned value, void, void, void, void, void)
+@@ -338,9 +510,10 @@ void sys_exit(unsigned value, void, void, void, void, void)
      free(current_process->saved_program.address);
      free(current_process->saved_stack.address);
      current_process->brk = current_process->saved_brk;
@@ -268,7 +289,7 @@ index 74a7bba..c8dc327 100644
          "mov_rax, %1"
          "ret"
      );
-@@ -445,7 +603,7 @@ void _entry_syscall(long syscall, long arg1, long arg2, long arg3, long arg4, lo
+@@ -445,7 +618,7 @@ void _entry_syscall(long syscall, long arg1, long arg2, long arg3, long arg4, lo
  {
      FUNCTION process_syscall = syscall_table[syscall];
      if (process_syscall != NULL) {
