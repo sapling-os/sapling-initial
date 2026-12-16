@@ -268,7 +268,6 @@ index 678b1bf..077e12b 100644
  
  void _init()
  {
-+	fputs("I0\n", stdout);
  	/* Allocate user stack, UEFI stack is not big enough for compilers */
  	__user_stack = malloc(USER_STACK_SIZE);
 +	if(0 == __user_stack)
@@ -279,7 +278,6 @@ index 678b1bf..077e12b 100644
  	_malloc_start = __user_stack;
  	/* Go to the other end of allocated memory, as stack grows downwards)*/
  	__user_stack = __user_stack + USER_STACK_SIZE;
-+	fputs("I1\n", stdout);
 +
 +	/* Buffer file writes so real hardware does not need one UEFI call per byte */
 +	_write_buffer = calloc(1, 65536);
@@ -290,32 +288,9 @@ index 678b1bf..077e12b 100644
 +	}
 +	_write_buffer_count = 0;
 +	_write_buffer_file = NULL;
-+	fputs("I2\n", stdout);
  
  	/* Process command line arguments */
  	EFI_LOADED_IMAGE_PROTOCOL_GUID = calloc(1, sizeof(struct efi_guid));
-@@ -668,10 +800,15 @@ void _init()
- 	/* We want to add 0xA0003F8E but M2 treats 32-bit values as negatives, in order to
- 	 * have the same behaviour on 32-bit systems, so restrict to 31-bit constants */
- 	EFI_LOADED_IMAGE_PROTOCOL_GUID->data2 = (0x3B7269C9 << 32) + 0x50003F8E + 0x50000000;
-+	fputs("I3\n", stdout);
- 
- 	struct efi_loaded_image_protocol* image = _open_protocol(_image_handle, EFI_LOADED_IMAGE_PROTOCOL_GUID, _image_handle, 0, EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL, _system->boot_services->open_protocol);
-+	fputs("I4a\n", stdout);
- 	char* load_options = wide2string(image->load_options, image->load_options_size);
-+	fputs("I4b\n", stdout);
-+	fputs("I5a\n", stdout);
- 	process_load_options(load_options);
-+	fputs("I5b\n", stdout);
- 
- 	EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID = calloc(1, sizeof(struct efi_guid));
- 	EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID->data1 = (0x11D26459 << 32) + 0x564E5B22 + 0x40000000;
-@@ -680,6 +817,7 @@ void _init()
- 	_root_device = image->device;
- 	struct efi_simple_file_system_protocol* rootfs = _open_protocol(_root_device, EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, _image_handle, 0, EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL, _system->boot_services->open_protocol);
- 	_rootdir = _open_volume(rootfs, rootfs->open_volume);
-+	fputs("I6\n", stdout);
- }
  
  void _cleanup()
 
