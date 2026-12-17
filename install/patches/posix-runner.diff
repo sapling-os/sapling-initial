@@ -11,7 +11,7 @@ diff --git a/M2libc/uefi/fcntl.c b/M2libc/uefi/fcntl.c
 +		mode = EFI_FILE_MODE_WRITE;
 +	}
 diff --git a/posix-runner/posix-runner.c b/posix-runner/posix-runner.c
-index 74a7bba..7aefd5d 100644
+index 74a7bba..9f27844 100644
 --- a/posix-runner/posix-runner.c
 +++ b/posix-runner/posix-runner.c
 @@ -57,6 +57,8 @@ struct process* current_process;
@@ -23,7 +23,7 @@ index 74a7bba..7aefd5d 100644
  
  void* get_cr3()
  {
-@@ -81,39 +83,189 @@ void* get_stack()
+@@ -81,39 +83,204 @@ void* get_stack()
      return _get_stack() + (7 * sizeof(void *));
  }
  
@@ -35,6 +35,7 @@ index 74a7bba..7aefd5d 100644
      return data;
  }
  
+-int load_elf(FILE* file_in, struct process* current)
 +long extract_u16(char* data, long position)
 +{
 +    return (data[position] & 255) | ((data[position + 1] & 255) << 8);
@@ -119,7 +120,9 @@ index 74a7bba..7aefd5d 100644
 +    }
 +}
 +
- int load_elf(FILE* file_in, struct process* current)
++int trace_tcc;
++
++int load_elf(struct efi_file_protocol* file_in, struct process* current)
  {
 -    int file_size = fseek(file_in, 0, SEEK_END);
 -    char* file_data = calloc(1, file_size + 0x1000); /* Allocate extra space in case application tries to use it */
@@ -136,26 +139,41 @@ index 74a7bba..7aefd5d 100644
 +    long got;
 +    long n;
 +
-+    file_size = fseek(file_in, 0, SEEK_END);
++    /* M2libc fopen preloads the file without checking how much was read. */
++    file_size = _get_file_size(file_in);
++    if (file_size < 64) {
++        close(file_in);
++        return 1;
++    }
 +    file_data = calloc(1, file_size + 0x1000); /* Allocate extra space in case application tries to use it */
      if (file_data == NULL) {
          fputs("Could not allocate memory to load ELF file.\n", stderr);
          exit(1);
      }
-     rewind(file_in);
+-    rewind(file_in);
 -    fread(file_data, 1, file_size, file_in);
+-    fclose(file_in);
 +    got = 0;
 +    while (got < file_size) {
-+        n = fread(file_data + got, 1, file_size - got, file_in);
++        n = file_size - got;
++        if (__uefi_3(file_in, &n, file_data + got, file_in->read) != EFI_SUCCESS) break;
 +        if (n <= 0) break;
 +        got += n;
 +    }
-     fclose(file_in);
++    close(file_in);
 +    if (got != file_size) {
 +        fputs("Could not read complete ELF file.\n", stderr);
 +        exit(1);
 +    }
  
++    /* Fingerprint the compiler in memory before it runs. */
++    if (trace_tcc) {
++        unsigned hash = 5381;
++        for (i = 0; i < file_size; i += 1) hash = (hash * 33) + (file_data[i] & 255);
++        char* sig = int2str(hash, 16, FALSE);
++        write(STDERR_FILENO, sig, strlen(sig));
++        write(STDERR_FILENO, "\n", 1);
++    }
      if ((file_data[0] != 0x7F) || (file_data[1] != 'E') ||
          (file_data[2] != 'L') || (file_data[3] != 'F')) {
          return 1;
@@ -222,7 +240,7 @@ index 74a7bba..7aefd5d 100644
      return entry_point - base_address + raw_elf;
  }
  
-@@ -134,7 +286,7 @@ void jump(void* start_address, int argc, char** argv, char** envp)
+@@ -134,7 +301,7 @@ void jump(void* start_address, int argc, char** argv, char** envp)
      /* Make a copy of envp */
      current_process->envc = 0;
      char** e = envp;
@@ -231,7 +249,10 @@ index 74a7bba..7aefd5d 100644
          current_process->envc += 1;
      }
      current_process->envp = calloc(current_process->envc + 1, sizeof(char *));
-@@ -185,4 +337,19 @@
+@@ -182,9 +349,25 @@ int find_free_fd()
+     return -1;
+ }
+
 +unsigned tcc_reads;
  int sys_read(int fd, char* buf, unsigned count, void, void, void)
  {
@@ -245,14 +266,28 @@ index 74a7bba..7aefd5d 100644
 +        fputs("\n", stderr);
 +        exit(6);
 +    }
-+    /* TinyCC requests 8 KiB. Limit progress output to eight dots. */
-+    if ((requested == 8192) && (tcc_reads < 256)) {
++
++    /* Trace only the 8 KiB requests between tccasm.c and the end of tcc.c. */
++    if (trace_tcc && (requested == 8192)) {
 +        tcc_reads += 1;
-+        if ((tcc_reads % 32) == 0) write(STDERR_FILENO, ".", 1);
++        if ((tcc_reads >= 192) && (tcc_reads <= 205)) write(STDERR_FILENO, "0123456789ABCD" + (tcc_reads - 192), 1);
 +    }
 +    return count;
  }
-@@ -218,7 +385,7 @@ int sys_lseek(int fd, int offset, int whence, void, void, void)
+
+ int sys_write(int fd, char* buf, unsigned count, void, void, void)
+@@ -208,7 +391,10 @@ int sys_open(char* name, int flag, int mode, void, void, void)
+ int sys_close(int fd, void, void, void, void, void)
+ {
+     int rval;
++    int trace_close = trace_tcc && (tcc_reads >= 192) && (tcc_reads <= 205);
++    if (trace_close) write(STDERR_FILENO, "[", 1);
+     rval = close(current_process->fd_map[fd]);
++    if (trace_close) write(STDERR_FILENO, "]", 1);
+     current_process->fd_map[fd] = NULL;
+     return rval;
+ }
+@@ -218,7 +404,7 @@ int sys_lseek(int fd, int offset, int whence, void, void, void)
      return lseek(current_process->fd_map[fd], offset, whence);
  }
  
@@ -261,7 +296,7 @@ index 74a7bba..7aefd5d 100644
  {
      if (current_process->brk == NULL) {
          current_process->brk = _brk;
-@@ -240,8 +407,13 @@ int sys_access(char* pathname, int mode, void, void, void, void)
+@@ -240,8 +426,13 @@ int sys_access(char* pathname, int mode, void, void, void, void)
  
  int sys_fork(void, void, void, void, void, void)
  {
@@ -276,7 +311,19 @@ index 74a7bba..7aefd5d 100644
      current_process->forked = TRUE;
  
      current_process->saved_stack.length = current_process->stack - current_process->saved_stack_pointer;
-@@ -338,9 +510,10 @@ void sys_exit(unsigned value, void, void, void, void, void)
+@@ -288,9 +479,8 @@ int sys_execve(char* file_name, char** argv, char** envp, void, void, void)
+     // else {
+         // restore_stack(current_process->saved_stack); // FIXME
+     // }
+-    FILE* file_in;
+-    file_in = fopen(file_name, "r");
+-    if (file_in == NULL) {
++    int file_in = open(file_name, O_RDONLY, 0);
++    if (file_in == -1) {
+         return -1;
+     }
+     int rval;
+@@ -338,9 +528,10 @@ void sys_exit(unsigned value, void, void, void, void, void)
      free(current_process->saved_program.address);
      free(current_process->saved_stack.address);
      current_process->brk = current_process->saved_brk;
@@ -289,7 +336,7 @@ index 74a7bba..7aefd5d 100644
          "mov_rax, %1"
          "ret"
      );
-@@ -445,7 +618,7 @@ void _entry_syscall(long syscall, long arg1, long arg2, long arg3, long arg4, lo
+@@ -445,7 +636,7 @@ void _entry_syscall(long syscall, long arg1, long arg2, long arg3, long arg4, lo
  {
      FUNCTION process_syscall = syscall_table[syscall];
      if (process_syscall != NULL) {
@@ -298,3 +345,15 @@ index 74a7bba..7aefd5d 100644
          __uefi_1(prev_tpl, _system->boot_services->restore_tpl);
          set_cr3(uefi_page_table);
          rval = process_syscall(arg1, arg2, arg3, arg4, arg5, arg6);
+@@ -516,8 +707,9 @@ int main(int argc, char** argv, char** envp)
+         exit(1);
+     }
+
+-    FILE* file_in = fopen(argv[1], "r");
+-    if (file_in == NULL) {
++    if (argc > 2) trace_tcc = match(argv[1], "/tinycc/tcc-mes") && match(argv[2], "-v");
++    int file_in = open(argv[1], O_RDONLY, 0);
++    if (file_in == -1) {
+         fputs("Error opening input file.\n", stderr);
+         exit(2);
+     }
