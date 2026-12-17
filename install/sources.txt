@@ -3,6 +3,9 @@ git -c advice.detachedHead=false clone -q --recursive --depth 1 --revision=8a3c3
 patch -d stage0-uefi -p1 < patches/posix-runner.diff
 patch -d stage0-uefi -p1 < patches/stage0-uefi-bootstrap.diff
 patch -d stage0-uefi -p1 < patches/stage0-uefi-memory.diff
+patch -d stage0-uefi -p1 < patches/stage0-uefi-quiet.diff
+patch -d stage0-uefi -p1 < patches/stage0-uefi-quiet-kaem.diff
+patch -d stage0-uefi -p1 < patches/stage0-uefi-quiet-hex2.diff
 # patch -d stage0-uefi -p1 < patches/stage0-uefi-diagnostic-markers.diff
 
 

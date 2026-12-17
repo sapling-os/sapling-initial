@@ -75,7 +75,7 @@ bootstrap-seeds\UEFI\amd64\hex0-seed.efi bootstrap-seeds\UEFI\amd64\kaem-optiona
 
 # Build the POSIX runner from the included stage0 source; the seed image does
 # not contain a prebuilt posix-runner.efi.
-\root\bin\kaem --verbose --strict -f /build_posix_runner.kaem
+\root\bin\kaem --strict -f /build_posix_runner.kaem
 if %lasterror% == 0 then
 else
 	echo "Failed to build POSIX runner"
@@ -83,11 +83,11 @@ else
 endif
 
 # rebuild blood-elf
-\root\bin\kaem --verbose -f /build_tools.kaem
+\root\bin\kaem -f /build_tools.kaem
 
 cp \budboot\*.h \pnut\portable_libc\include\
 # use M2-Planet to build pnut, use pnut to build tcc
-\root\bin\kaem --verbose -f /build_pnut.kaem
+\root\bin\kaem -f /build_pnut.kaem
 
 # Build the Linux init inside UEFI and update the reserved initrd inode.
 \root\bin\posix-runner /tinycc/tcc-mes -nostdlib -nostdinc -static /budboot/init.c -o /root/bin/init
@@ -112,14 +112,14 @@ else
 endif
 
 # compile the linux kernel with the new tcc
-\root\bin\kaem --verbose -f /kernel_build.kaem
+\root\bin\kaem -f /kernel_build.kaem
 
 \root\bin\cp /linux /root/
 
 \root\bin\cp /tinycc/tcc-mes /root/bin/
 \root\bin\rm /tinycc/tcc-mes
 
-\root\bin\kaem --verbose -f /build_budboot.kaem
+\root\bin\kaem -f /build_budboot.kaem
 \root\bin\cp /budboot/BOOTX64.EFI /EFI/BOOT/BOOTX64.EFI
 
 # cleanup
