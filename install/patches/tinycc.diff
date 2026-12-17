@@ -64,6 +64,11 @@
 +            }
 +#endif
              if (len < 0)
+@@ -1230,3 +1236,3 @@
+    accordingly. we code it as a macro to avoid pointer aliasing. */
+-static inline void TOK_GET(int *t, const int **pp, CValue *cv)
++static void TOK_GET(int *t, const int **pp, CValue *cv)
+ {
 @@ -1349,2 +1355,5 @@
  {
 +#ifdef PNUT_EXE_64
