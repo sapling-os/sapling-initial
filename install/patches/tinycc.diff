@@ -6,7 +6,42 @@
 +#define TCC_VERSION "0.9.27"
 --- a/libtcc.c	1970-01-01 00:00:00.000000000 +0000
 +++ b/libtcc.c	1970-01-01 00:00:00.000000000 +0000
-@@ -782,6 +782,3 @@
+@@ -604,4 +604,6 @@
+     BufferedFile *bf = file;
++    TRACE_END("c");
+     if (bf->fd > 0) {
+         close(bf->fd);
++        TRACE_END("f");
+         total_lines += bf->line_num;
+@@ -610,2 +612,6 @@
+     tcc_free(bf);
++    TRACE_END("z");
++#ifdef PNUT_EXE_64
++    eof_left = 0;
++#endif
+ }
+@@ -656,2 +662,3 @@
+         decl(VT_CONST);
++        TRACE_END("1");
+         if (tok != TOK_EOF)
+@@ -662,3 +669,5 @@
+         free_defines(define_start);
++        TRACE_END("2");
+         tccgen_end(s1);
++        TRACE_END("3");
+     }
+@@ -667,6 +676,10 @@
+     free_inline_functions(s1);
++    TRACE_END("4");
+     /* reset define stack, but keep -D and built-ins */
+     free_defines(define_start);
++    TRACE_END("5");
+     sym_pop(&global_stack, NULL, 0);
++    TRACE_END("6");
+     sym_pop(&local_stack, NULL, 0);
++    TRACE_END("7");
+     return s1->nb_errors != 0 ? -1 : 0;
+@@ -782,6 +795,3 @@
 -        char buffer[32]; int a,b,c;
 -        sscanf(TCC_VERSION, "%d.%d.%d", &a, &b, &c);
 -        sprintf(buffer, "%d", a*10000 + b*100 + c);
@@ -14,9 +49,39 @@
 +        tcc_define_symbol(s, "__TINYC__", "927");
      }
  
+@@ -1067,2 +1077,3 @@
+         ret = tcc_compile(s1);
++        TRACE_END("8");
+ #ifdef CONFIG_TCC_ASM
 --- a/tccpp.c	1970-01-01 00:00:00.000000000 +0000
 +++ b/tccpp.c	1970-01-01 00:00:00.000000000 +0000
-@@ -1790,7 +1790,7 @@
+@@ -604,2 +604,8 @@
+             len = read(bf->fd, bf->buffer, len);
++#ifdef PNUT_EXE_64
++            if (!len && tcc_state->verbose && !strcmp(bf->filename, "/tinycc/tcc.c")) {
++                if (!eof_left) eof_left = 144;
++                TRACE_END("e");
++            }
++#endif
+             if (len < 0)
+@@ -1349,2 +1355,5 @@
+ {
++#ifdef PNUT_EXE_64
++    int popped = 0;
++#endif
+     while (define_stack != b) {
+@@ -1355,4 +1364,8 @@
+         sym_free(top);
+-    }
+-
++#ifdef PNUT_EXE_64
++        if (++popped % 256 == 0) TRACE_END("+");
++#endif
++    }
++
++    TRACE_END("r");
+     /* restore remaining (-D or predefined) symbols if they were
+@@ -1790,7 +1803,7 @@
          i = tok == TOK_INCLUDE_NEXT ? file->include_next_index : 0;
          n = 2 + s1->nb_include_paths + s1->nb_sysinclude_paths;
          for (; i < n; ++i) {
@@ -25,7 +90,11 @@
              CachedInclude *e;
              const char *path;
  
-@@ -3578,7 +3578,7 @@
+@@ -2601,2 +2614,3 @@
+                 /* no include left : end of file. */
++                TRACE_END("t");
+                 tok = TOK_EOF;
+@@ -3578,7 +3592,7 @@
      s1->pack_stack[0] = 0;
      s1->pack_stack_ptr = s1->pack_stack;
  
@@ -35,6 +104,68 @@
  
      buf = tcc_malloc(3 + strlen(file->filename));
 
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -270,3 +270,5 @@
+     gen_inline_functions(s1);
++    TRACE_END(")");
+     check_vstack();
++    TRACE_END("v");
+     /* end of translation unit info */
+@@ -591 +593,4 @@
++#ifdef PNUT_EXE_64
++    int popped = 0;
++#endif
+     s = *ptop;
+@@ -607,2 +612,5 @@
+         s = ss;
++#ifdef PNUT_EXE_64
++        if (++popped % 512 == 0) TRACE_END("*");
++#endif
+     }
+@@ -6918,2 +6926,3 @@
+     block(NULL, NULL, 0);
++    TRACE_END(".");
+     nocode_wanted = 0;
+@@ -6950,2 +6959,3 @@
+     for(;;) {
++        TRACE_END("(");
+         inline_generated = 0;
+@@ -6957,2 +6967,4 @@
+                    convert it to a normal function */
++                /* A-Z, a-z identify the inline table slot, not call order. */
++                TRACE_END(i < 52 ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" + i : "?");
+                 fn->sym = NULL;
+@@ -6985,3 +6997,7 @@
+             tok_str_free(fn->func_str);
+-    }
++#ifdef PNUT_EXE_64
++        if (i % 8 == 7) TRACE_END("-");
++#endif
++    }
++    TRACE_END("a");
+     dynarray_reset(&s->inline_fns, &s->nb_inline_fns);
+--- a/tcc.h
++++ b/tcc.h
+@@ -1121 +1121,18 @@
++/* Sapling: trace the verbose self-build only, from tcc.c EOF to close.
++   Bound even a looping compiler's output on slow firmware consoles. */
++#ifdef PNUT_EXE_64
++static int eof_left;
++static void trace_end(const char *mark)
++{
++    if (eof_left > 0) {
++        --eof_left;
++        if (eof_left) write(2, mark, 1);
++        else { write(2, "!", 1); eof_left = -1; }
++    }
++}
++#define TRACE_END(c) trace_end(c)
++#else
++#define TRACE_END(c)
++#endif
++
+ /* public functions currently used by the tcc main function */
 --- a/x86_64-gen.c
 +++ b/x86_64-gen.c
 @@ -1154,9 +1154,10 @@
