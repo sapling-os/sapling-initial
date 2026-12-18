@@ -1,26 +1,78 @@
 --- a/tccgen.c
 +++ b/tccgen.c
-@@ -66,6 +66,9 @@
+@@ -66,6 +66,22 @@
  ST_DATA int func_vc;
  ST_DATA int last_line_num, last_ind, func_ind; /* debug last line number and pc */
  ST_DATA const char *funcname;
 +#ifdef PNUT_EXE_64
 +static int trace_inline_active;
++static int trace_budget;
++/* One byte per milestone in slot U. Keep ordinary EOF markers in RAM.
++   Uppercase markers bypass the runner's lowercase 'e' buffering trigger. */
++static void trace_u(const char *mark)
++{
++    if (trace_inline_active && trace_budget > 0) {
++        --trace_budget;
++        write(2, mark, 1);
++    }
++}
++#define TRACE_U(mark) trace_u(mark)
++#else
++#define TRACE_U(mark)
 +#endif
  
  ST_DATA CType char_pointer_type, func_old_type, int_type, size_type;
  
-@@ -6906,6 +6909,9 @@
+@@ -5929,2 +5945,3 @@
+         cur_switch = &sw;
++        TRACE_U("W");
+         block(&a, csym, 0);
+@@ -5932,5 +5949,8 @@
+         a = gjmp(a); /* add implicit break */
++        TRACE_U("E");
+         /* case lookup */
+         gsym(b);
++        TRACE_U("Q");
+         qsort(sw.p, sw.n, sizeof(void*), case_cmp);
++        TRACE_U("R");
+         for (b = 1; b < sw.n; b++)
+@@ -5943,8 +5964,11 @@
+         vpushv(&switchval);
++        TRACE_U("G");
+         gcase(sw.p, sw.n, &a);
++        TRACE_U("H");
+         vpop();
+         if (sw.def_sym)
+           gjmp_addr(sw.def_sym);
+         dynarray_reset(&sw.p, &sw.n);
++        TRACE_U("X");
+         cur_switch = saved;
+         /* break label */
+@@ -5974,4 +5998,13 @@
+         cr->sym = ind;
+         dynarray_add(&cur_switch->p, &cur_switch->n, cr);
++#ifdef PNUT_EXE_64
++        if (trace_inline_active) {
++            if (cur_switch->n == 8) TRACE_U("1");
++            if (cur_switch->n == 32) TRACE_U("2");
++            if (cur_switch->n == 64) TRACE_U("3");
++            if (cur_switch->n == 76) TRACE_U("4");
++            if (cur_switch->n == 88) TRACE_U("5");
++        }
++#endif
+         skip(':');
+         is_expr = 0;
+@@ -6906,6 +6939,9 @@
     'cur_text_section' */
  static void gen_function(Sym *sym)
  {
 +#ifdef PNUT_EXE_64
-+    if (trace_inline_active) TRACE_END("F");
++    if (trace_inline_active) TRACE_U("F");
 +#endif
      nocode_wanted = 0;
      ind = cur_text_section->data_offset;
      /* NOTE: we patch the symbol size later */
-@@ -6921,23 +6927,38 @@
+@@ -6921,23 +6957,39 @@
      sym_push2(&local_stack, SYM_FIELD, 0, 0);
      local_scope = 1; /* for function parameters */
      gfunc_prolog(&sym->type);
@@ -30,15 +82,16 @@
      local_scope = 0;
      rsym = 0;
 +#ifdef PNUT_EXE_64
-+    if (trace_inline_active) TRACE_END("B");
++    if (trace_inline_active) TRACE_U("B");
 +#endif
      block(NULL, NULL, 0);
++    TRACE_U("C");
      TRACE_END(".");
      nocode_wanted = 0;
      gsym(rsym);
      gfunc_epilog();
 +#ifdef PNUT_EXE_64
-+    if (trace_inline_active) TRACE_END("Q");
++    if (trace_inline_active) TRACE_U("P");
 +#endif
      cur_text_section->data_offset = ind;
      label_pop(&global_label_stack, NULL);
@@ -46,7 +99,7 @@
      local_scope = 0;
      sym_pop(&local_stack, NULL, 0);
 +#ifdef PNUT_EXE_64
-+    if (trace_inline_active) TRACE_END("S");
++    if (trace_inline_active) TRACE_U("S");
 +#endif
      /* end of function */
      /* patch symbol size */
@@ -59,7 +112,7 @@
      /* It's better to crash than to generate wrong code */
      cur_text_section = NULL;
      funcname = ""; /* for safety */
-@@ -6946,6 +6967,9 @@
+@@ -6946,6 +6998,9 @@
      ind = 0; /* for safety */
      nocode_wanted = 1;
      check_vstack();
@@ -69,7 +122,7 @@
  }
  
  static void gen_inline_functions(TCCState *s)
-@@ -6967,16 +6991,51 @@
+@@ -6967,16 +7022,52 @@
                     convert it to a normal function */
                  /* A-Z, a-z identify the inline table slot, not call order. */
                  TRACE_END(i < 52 ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" + i : "?");
@@ -102,7 +155,8 @@
 +#ifdef PNUT_EXE_64
 +                if (i == 20) {
 +                    if (eof_left) write(2, "<U>", 3);
-+                    trace_inline_active = 1;
++                    trace_budget = 24;
++                    trace_inline_active = eof_left != 0;
 +                    TRACE_END("^");
 +                }
 +#endif
@@ -121,3 +175,18 @@
  
                  inline_generated = 1;
              }
+--- a/tccelf.c
++++ b/tccelf.c
+@@ -209,6 +209,12 @@
+         size = size * 2;
++#ifdef TRACE_U
++    TRACE_U("[");
++#endif
+     data = tcc_realloc(sec->data, size);
+     memset(data + sec->data_allocated, 0, size - sec->data_allocated);
+     sec->data = data;
+     sec->data_allocated = size;
++#ifdef TRACE_U
++    TRACE_U("]");
++#endif
+ }
