@@ -1,0 +1,34 @@
+--- a/posix-runner/posix-runner.c
++++ b/posix-runner/posix-runner.c
+@@ -637,11 +637,13 @@
+     FUNCTION process_syscall = syscall_table[syscall];
+     if (process_syscall != NULL) {
+         long rval;
++        if (trace_tcc) asm("cli");
+         __uefi_1(prev_tpl, _system->boot_services->restore_tpl);
+         set_cr3(uefi_page_table);
+         rval = process_syscall(arg1, arg2, arg3, arg4, arg5, arg6);
+         set_cr3(page_table);
+         __uefi_1(TPL_HIGH_LEVEL, _system->boot_services->raise_tpl);
++        if (trace_tcc) asm("sti");
+         return rval;
+     }
+     /* Unsupported syscall */
+--- a/M2libc/amd64/amd64_defs.M1
++++ b/M2libc/amd64/amd64_defs.M1
+@@ -33,6 +33,7 @@
+ DEFINE and_rsp, 4881E4
+ DEFINE call E8
+ DEFINE call_rax FFD0
++DEFINE cli FA
+ DEFINE cmp_rbx,rax 4839C3
+ DEFINE cqo 4899
+ DEFINE div_rbx 48F7F3
+@@ -200,6 +201,7 @@
+ DEFINE sub_rsp,rdi 4829FC
+ DEFINE sub_rsp,r14 4C29F4
+ DEFINE sub_rsp,r15 4C29FC
++DEFINE sti FB
+ DEFINE syscall 0F05
+ DEFINE test_rax,rax 4885C0
+ DEFINE wrmsr 0F30

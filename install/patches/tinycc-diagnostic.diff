@@ -1,0 +1,121 @@
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -66,6 +66,9 @@
+ ST_DATA int func_vc;
+ ST_DATA int last_line_num, last_ind, func_ind; /* debug last line number and pc */
+ ST_DATA const char *funcname;
++#ifdef PNUT_EXE_64
++static int trace_inline_active;
++#endif
+ 
+ ST_DATA CType char_pointer_type, func_old_type, int_type, size_type;
+ 
+@@ -6906,6 +6909,9 @@
+    'cur_text_section' */
+ static void gen_function(Sym *sym)
+ {
++#ifdef PNUT_EXE_64
++    if (trace_inline_active) TRACE_END("F");
++#endif
+     nocode_wanted = 0;
+     ind = cur_text_section->data_offset;
+     /* NOTE: we patch the symbol size later */
+@@ -6921,23 +6927,38 @@
+     sym_push2(&local_stack, SYM_FIELD, 0, 0);
+     local_scope = 1; /* for function parameters */
+     gfunc_prolog(&sym->type);
++#ifdef PNUT_EXE_64
++    if (trace_inline_active) TRACE_END("P");
++#endif
+     local_scope = 0;
+     rsym = 0;
++#ifdef PNUT_EXE_64
++    if (trace_inline_active) TRACE_END("B");
++#endif
+     block(NULL, NULL, 0);
+     TRACE_END(".");
+     nocode_wanted = 0;
+     gsym(rsym);
+     gfunc_epilog();
++#ifdef PNUT_EXE_64
++    if (trace_inline_active) TRACE_END("Q");
++#endif
+     cur_text_section->data_offset = ind;
+     label_pop(&global_label_stack, NULL);
+     /* reset local stack */
+     local_scope = 0;
+     sym_pop(&local_stack, NULL, 0);
++#ifdef PNUT_EXE_64
++    if (trace_inline_active) TRACE_END("S");
++#endif
+     /* end of function */
+     /* patch symbol size */
+     ((ElfW(Sym) *)symtab_section->data)[sym->c].st_size = 
+         ind - func_ind;
+     tcc_debug_funcend(tcc_state, ind - func_ind);
++#ifdef PNUT_EXE_64
++    if (trace_inline_active) TRACE_END("D");
++#endif
+     /* It's better to crash than to generate wrong code */
+     cur_text_section = NULL;
+     funcname = ""; /* for safety */
+@@ -6946,6 +6967,9 @@
+     ind = 0; /* for safety */
+     nocode_wanted = 1;
+     check_vstack();
++#ifdef PNUT_EXE_64
++    if (trace_inline_active) TRACE_END("Z");
++#endif
+ }
+ 
+ static void gen_inline_functions(TCCState *s)
+@@ -6967,16 +6991,49 @@
+                    convert it to a normal function */
+                 /* A-Z, a-z identify the inline table slot, not call order. */
+                 TRACE_END(i < 52 ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" + i : "?");
++#ifdef PNUT_EXE_64
++                if (i == 20) {
++                    const char *name = get_tok_str(sym->v, NULL);
++                    TRACE_END(":");
++                    while (*name) {
++                        TRACE_END(name);
++                        ++name;
++                    }
++                    TRACE_END(";");
++                    TRACE_END("#");
++                }
++#endif
+                 fn->sym = NULL;
+                 if (file)
+                     pstrcpy(file->filename, sizeof file->filename, fn->filename);
+                 sym->type.t &= ~VT_INLINE;
+ 
+                 begin_macro(fn->func_str, 1);
++#ifdef PNUT_EXE_64
++                if (i == 20) TRACE_END("$");
++#endif
+                 next();
++#ifdef PNUT_EXE_64
++                if (i == 20) TRACE_END("%");
++#endif
+                 cur_text_section = text_section;
++#ifdef PNUT_EXE_64
++                if (i == 20) {
++                    trace_inline_active = 1;
++                    TRACE_END("^");
++                }
++#endif
+                 gen_function(sym);
++#ifdef PNUT_EXE_64
++                if (i == 20) {
++                    trace_inline_active = 0;
++                    TRACE_END(">");
++                }
++#endif
+                 end_macro();
++#ifdef PNUT_EXE_64
++                if (i == 20) TRACE_END("}");
++#endif
+ 
+                 inline_generated = 1;
+             }

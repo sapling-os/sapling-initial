@@ -7,12 +7,14 @@ patch -d stage0-uefi -p1 < patches/stage0-uefi-stack.diff
 patch -d stage0-uefi -p1 < patches/stage0-uefi-quiet.diff
 patch -d stage0-uefi -p1 < patches/stage0-uefi-quiet-kaem.diff
 patch -d stage0-uefi -p1 < patches/stage0-uefi-quiet-hex2.diff
+patch -d stage0-uefi -p1 < patches/stage0-uefi-diagnostic-tpl.diff
 # patch -d stage0-uefi -p1 < patches/stage0-uefi-diagnostic-markers.diff
 
 
 tinycc
 git -c advice.detachedHead=false clone -q --depth 1 --revision=bb3a5029420c79220b7794ae45b728274661d752 https://gitlab.com/janneke/tinycc.git
 patch -d tinycc -p1 < patches/tinycc.diff
+patch -d tinycc -p1 < patches/tinycc-diagnostic.diff
 
 
 pnut
