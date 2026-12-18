@@ -60,8 +60,9 @@ ${TOOLS}/posix-runner ${TOOLS}/pnut \
 
 # Build an i386-hosted compiler for the Linux 2.4 guest inside the UEFI
 # bootstrap environment.
+# -Q defers EOF markers until close. Use -v for live tracing.
 ${TOOLS}/posix-runner /tinycc/tcc-mes \
-    -v -nostdlib -nostdinc -static \
+    -Q -nostdlib -nostdinc -static \
     -D target_x86_64_linux \
     -D PNUT_CC=1 \
     -D BOOTSTRAP=1 \

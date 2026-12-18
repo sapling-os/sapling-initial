@@ -264,9 +264,7 @@ index 678b1bf..077e12b 100644
  	return narrow_string;
  }
  
-@@ -656,11 +770,29 @@ void process_load_options(char* load_options)
- 
- void _init()
+@@ -658,9 +772,24 @@ void process_load_options(char* load_options)
  {
  	/* Allocate user stack, UEFI stack is not big enough for compilers */
  	__user_stack = malloc(USER_STACK_SIZE);
@@ -291,15 +289,13 @@ index 678b1bf..077e12b 100644
  
  	/* Process command line arguments */
  	EFI_LOADED_IMAGE_PROTOCOL_GUID = calloc(1, sizeof(struct efi_guid));
- 
- void _cleanup()
 
 diff --git a/install/stage0-uefi/amd64/cc_amd64.M1 b/install/stage0-uefi/amd64/cc_amd64.M1
 --- a/amd64/cc_amd64.M1
 +++ b/amd64/cc_amd64.M1
-@@ -344,4 +344,5 @@
-     mov_rax, %0x800000
+@@ -346,4 +346,5 @@
+     mov_rax, %0x800000                  # Allocate 8 MiB for user stack
      call %malloc
 +    mov_rax,[rip+DWORD] %malloc_pointer
-     mov_[rip+DWORD],rax %user_stack
-     call %exit_uefi_stack
+     mov_[rip+DWORD],rax %user_stack     # Set user stack
+     call %exit_uefi_stack               # Switch to user stack
