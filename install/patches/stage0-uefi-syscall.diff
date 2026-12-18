@@ -1,0 +1,26 @@
+--- a/posix-runner/posix-runner.c
++++ b/posix-runner/posix-runner.c
+@@ -23,2 +23,5 @@
+ #define MSR_LSTAR (0x60000082 + 0x60000000)
++#define MSR_FMASK (0x60000084 + 0x60000000)
++#define FLAGS_IF 0x200
++unsigned saved_fmask;
+
+@@ -639,2 +642,5 @@
+         long rval;
++        /* SS is valid again. Restore the firmware mask before any
++         * service can exit the runner, including failed reads. */
++        wrmsr(MSR_FMASK, saved_fmask, 0);
+         __uefi_1(prev_tpl, _system->boot_services->restore_tpl);
+@@ -644,2 +650,3 @@
+         __uefi_1(TPL_HIGH_LEVEL, _system->boot_services->raise_tpl);
++        wrmsr(MSR_FMASK, saved_fmask | FLAGS_IF, 0);
+         return rval;
+@@ -751,2 +758,7 @@
+     init_syscalls();
++    /* SYSCALL loads SS = CS + 8 (0x40). An interrupt before mov ss
++     * can make firmware IRETQ fault on that selector. Mask IF in hardware
++     * on entry, before even the first instruction of entry_syscall. */
++    saved_fmask = rdmsrl(MSR_FMASK);
++    wrmsr(MSR_FMASK, saved_fmask | FLAGS_IF, 0);
+     int argc0 = 1; /* skip argv[0] since it contains the name of efi binary */
