@@ -1,26 +1,265 @@
 --- a/posix-runner/posix-runner.c
 +++ b/posix-runner/posix-runner.c
-@@ -23,2 +23,5 @@
+@@ -12,17 +12,26 @@
+ #include <bootstrappable.h>
+
+-#define PT_PRESENT 0
+-#define PT_WRITABLE 1
+-#define PT_HUGE_PAGE 7
+-
+-void* uefi_page_table;
+-void* page_table;
+-
+ #define MSR_EFER (0x60000080 + 0x60000000)
+ #define MSR_STAR (0x60000081 + 0x60000000)
  #define MSR_LSTAR (0x60000082 + 0x60000000)
+
 +#define MSR_FMASK (0x60000084 + 0x60000000)
 +#define FLAGS_IF 0x200
-+unsigned saved_fmask;
++
+ void* syscall_table;
+-int prev_tpl;
++ulong saved_fmask;
++ulong saved_star;
++ulong saved_lstar;
++ulong saved_efer;
++ulong firmware_ss;
++int syscalls_active;
++
++void restore_syscalls();
++
++void runner_exit(int status)
++{
++    if (syscalls_active) restore_syscalls();
++    exit(status);
++}
 
-@@ -639,2 +642,5 @@
-         long rval;
-+        /* SS is valid again. Restore the firmware mask before any
-+         * service can exit the runner, including failed reads. */
-+        wrmsr(MSR_FMASK, saved_fmask, 0);
-         __uefi_1(prev_tpl, _system->boot_services->restore_tpl);
-@@ -644,2 +650,3 @@
-         __uefi_1(TPL_HIGH_LEVEL, _system->boot_services->raise_tpl);
-+        wrmsr(MSR_FMASK, saved_fmask | FLAGS_IF, 0);
-         return rval;
-@@ -751,2 +758,7 @@
-     init_syscalls();
-+    /* SYSCALL loads SS = CS + 8 (0x40). An interrupt before mov ss
-+     * can make firmware IRETQ fault on that selector. Mask IF in hardware
-+     * on entry, before even the first instruction of entry_syscall. */
+ #define MAX_MEMORY_PER_PROC (1024 * 1024 * 1024)
+@@ -60,16 +69,4 @@
+ void* _fork_stack_pointer;
+ void* _fork_frame_pointer;
+-
+-void* get_cr3()
+-{
+-    asm("mov_rax,cr3");
+-}
+-
+-void set_cr3(long address)
+-{
+-    asm("lea_rax,[rbp+DWORD] %-8"
+-    "mov_rax,[rax]"
+-    "mov_cr3,rax");
+-}
+
+ void* _get_stack()
+@@ -201,5 +198,5 @@
+     if (file_data == NULL) {
+         fputs("Could not allocate memory to load ELF file.\n", stderr);
+-        exit(1);
++        runner_exit(1);
+     }
+     got = 0;
+@@ -213,5 +210,5 @@
+     if (got != file_size) {
+         fputs("Could not read complete ELF file.\n", stderr);
+-        exit(1);
++        runner_exit(1);
+     }
+
+@@ -253,5 +250,5 @@
+     if (image == NULL) {
+         fputs("Could not allocate memory to load ELF file.\n", stderr);
+-        exit(1);
++        runner_exit(1);
+     }
+
+@@ -360,5 +357,5 @@
+         fputs(int2str(fd, 10, FALSE), stderr);
+         fputs("\n", stderr);
+-        exit(6);
++        runner_exit(6);
+     }
+
+@@ -440,5 +437,5 @@
+     if (current_process->saved_stack.address == NULL ) {
+         fputs("Could not allocate memory for saved process stack.\n", stderr);
+-        exit(1);
++        runner_exit(1);
+     }
+     memcpy(current_process->saved_stack.address, current_process->saved_stack_pointer, current_process->saved_stack.length);
+@@ -447,5 +444,5 @@
+     if (_saved_memory + MAX_SAVED_PROCESS_MEMORY < current_process->saved_memory.address + current_process->saved_memory.length) {
+         fputs("Insufficient memory for saved process memory.\n", stderr);
+-        exit(1);
++        runner_exit(1);
+     }
+     memcpy(current_process->saved_memory.address, _brk, current_process->saved_memory.length);
+@@ -455,5 +452,5 @@
+     if (current_process->saved_program.address == NULL ) {
+         fputs("Could not allocate memory for saved process.\n", stderr);
+-        exit(1);
++        runner_exit(1);
+     }
+     memcpy(current_process->saved_program.address, current_process->program.address, current_process->saved_program.length);
+@@ -469,5 +466,5 @@
+         if (new == NULL) {
+             fputs("Could not allocate memory for new process metadata.\n", stderr);
+-            exit(1);
++            runner_exit(1);
+         }
+         new->saved_memory.address = current_process->saved_memory.address + current_process->saved_memory.length;
+@@ -515,5 +512,5 @@
+
+     if (current_process->parent == NULL) {
+-        exit(value);
++        runner_exit(value);
+     }
+     current_process->parent->child_exit_code = value;
+@@ -584,5 +581,5 @@
+     if (syscall_table == NULL) {
+         fputs("Could not allocate memory for syscall table.\n", stderr);
+-        exit(1);
++        runner_exit(1);
+     }
+     syscall_table[0] = sys_read;
+@@ -618,7 +615,8 @@
+ }
+
+-void wrmsrl(unsigned msr, long value)
+-{
+-    wrmsr(msr, value && 0xFFFFFFFF, value >> 32);
++void wrmsrl(unsigned msr, ulong value)
++{
++    /* WRMSR consumes only the low 32 bits of each argument. */
++    wrmsr(msr, value, value >> 32);
+ }
+
+@@ -628,7 +626,26 @@
+         "mov_rcx,[rcx]"
+         "rdmsr"
+-        "shr_rdx, !20"
++        "shl_rdx,32"
+         "add_rax,rdx"
+     );
++}
++
++void restore_syscalls()
++{
++    wrmsrl(MSR_LSTAR, saved_lstar);
++    wrmsrl(MSR_STAR, saved_star);
++    wrmsrl(MSR_FMASK, saved_fmask);
++    wrmsrl(MSR_EFER, saved_efer);
++    syscalls_active = 0;
++}
++
++ulong read_cs()
++{
++    asm("mov_rax, %0" "mov_ax,cs");
++}
++
++ulong read_ss()
++{
++    asm("mov_rax, %0" "mov_ax,ss");
+ }
+
+@@ -637,11 +654,5 @@
+     FUNCTION process_syscall = syscall_table[syscall];
+     if (process_syscall != NULL) {
+-        long rval;
+-        __uefi_1(prev_tpl, _system->boot_services->restore_tpl);
+-        set_cr3(uefi_page_table);
+-        rval = process_syscall(arg1, arg2, arg3, arg4, arg5, arg6);
+-        set_cr3(page_table);
+-        __uefi_1(TPL_HIGH_LEVEL, _system->boot_services->raise_tpl);
+-        return rval;
++        return process_syscall(arg1, arg2, arg3, arg4, arg5, arg6);
+     }
+     /* Unsupported syscall */
+@@ -651,9 +662,14 @@
+ void entry_syscall()
+ {
+-    /* Fix SS register */
++    /* FMASK clears IF before the first instruction. Restore the firmware
++     * stack selector before allowing interrupts. SYSCALL saved IF in R11. */
+     asm("push_rax"
+-        "mov_rax, %0x30"
++        "mov_rax,[rip+DWORD] %GLOBAL_firmware_ss"
+         "mov_ss,eax"
+         "pop_rax"
++        "test_r11d, %512"
++        "je %_syscall_if_ready"
++        "sti"
++        ":_syscall_if_ready"
+     );
+     /* Save registers */
+@@ -698,12 +714,9 @@
+ int main(int argc, char** argv, char** envp)
+ {
+-    uefi_page_table = get_cr3();
+-    page_table = uefi_page_table;
+-
+     if (argc < 2) {
+         fputs("Usage: ", stderr);
+         fputs(argv[0], stderr);
+         fputs(" <elf file> [arguments]\n", stderr);
+-        exit(1);
++        runner_exit(1);
+     }
+
+@@ -737,19 +750,23 @@
+     }
+
+-    prev_tpl = __uefi_1(TPL_HIGH_LEVEL, _system->boot_services->raise_tpl);
++    /* The guest shares the firmware page tables. Stay at the caller's
++     * TPL so normal firmware interrupt and event delivery can continue. */
+     current_process->entry_point = entry_point(current_process->program.address);
+-
+-    ulong msr_efer = rdmsrl(MSR_EFER);
+-    msr_efer |= 1; /* Enable syscalls */
+-
+-    ulong msr_star = rdmsrl(MSR_STAR);
+-    msr_star |= 0x38 << 32;
+-    wrmsrl(MSR_STAR, msr_star);
+-    wrmsrl(MSR_EFER, msr_efer);
++    init_syscalls();
++    firmware_ss = read_ss();
 +    saved_fmask = rdmsrl(MSR_FMASK);
-+    wrmsr(MSR_FMASK, saved_fmask | FLAGS_IF, 0);
++    saved_star = rdmsrl(MSR_STAR);
++    saved_lstar = rdmsrl(MSR_LSTAR);
++    saved_efer = rdmsrl(MSR_EFER);
++    ulong cs = read_cs();
++    ulong star = saved_star & ~(65535 << 32);
++    wrmsrl(MSR_FMASK, saved_fmask | FLAGS_IF);
++    wrmsrl(MSR_STAR, star | (cs << 32));
+     wrmsrl(MSR_LSTAR, entry_syscall);
+-
+-    init_syscalls();
++    wrmsrl(MSR_EFER, saved_efer | 1);
++    syscalls_active = 1;
      int argc0 = 1; /* skip argv[0] since it contains the name of efi binary */
+     jump(current_process->entry_point, argc - 1, argv + sizeof(char *), envp);
++    restore_syscalls();
+
+     return 1;
+--- a/M2libc/amd64/amd64_defs.M1
++++ b/M2libc/amd64/amd64_defs.M1
+@@ -124,4 +124,6 @@
+ DEFINE mov_r10,[r10] 4D8B12
+ DEFINE mov_ss,eax 8ED0
++DEFINE mov_ax,cs 668CC8
++DEFINE mov_ax,ss 668CD0
+ DEFINE movzx_rax,al 480FB6C0
+ DEFINE movsxd_rax,eax 4863C0
+@@ -175,4 +177,5 @@
+ DEFINE sal_rax, 48C1E0
+ DEFINE shr_rdx, 48C1EA
++DEFINE shl_rdx,32 48C1E220
+ DEFINE shl_rax,cl 48D3E0
+ DEFINE sal_rax,cl 48D3E0
+@@ -201,4 +204,6 @@
+ DEFINE sub_rsp,r14 4C29F4
+ DEFINE sub_rsp,r15 4C29FC
++DEFINE sti FB
++DEFINE test_r11d, 41F7C3
+ DEFINE syscall 0F05
+ DEFINE test_rax,rax 4885C0
