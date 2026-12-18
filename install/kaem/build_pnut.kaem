@@ -60,7 +60,7 @@ ${TOOLS}/posix-runner ${TOOLS}/pnut \
 
 # Build an i386-hosted compiler for the Linux 2.4 guest inside the UEFI
 # bootstrap environment.
-# -Q defers EOF markers until close. Use -v for live tracing.
+# Keep the same runner mode. TinyCC now emits live checkpoints and flushes its trace after close.
 ${TOOLS}/posix-runner /tinycc/tcc-mes \
     -Q -nostdlib -nostdinc -static \
     -D target_x86_64_linux \

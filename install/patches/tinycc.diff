@@ -13,10 +13,12 @@
          close(bf->fd);
 +        TRACE_END("f");
          total_lines += bf->line_num;
-@@ -610,2 +612,6 @@
+@@ -610,2 +612,8 @@
      tcc_free(bf);
 +    TRACE_END("z");
 +#ifdef PNUT_EXE_64
++    if (eof_used) write(2, eof_log, eof_used);
++    eof_used = 0;
 +    eof_left = 0;
 +#endif
  }
@@ -55,11 +57,14 @@
  #ifdef CONFIG_TCC_ASM
 --- a/tccpp.c	1970-01-01 00:00:00.000000000 +0000
 +++ b/tccpp.c	1970-01-01 00:00:00.000000000 +0000
-@@ -604,2 +604,8 @@
+@@ -604,2 +604,11 @@
              len = read(bf->fd, bf->buffer, len);
 +#ifdef PNUT_EXE_64
 +            if (!len && tcc_state->verbose && !strcmp(bf->filename, "/tinycc/tcc.c")) {
-+                if (!eof_left) eof_left = 144;
++                if (!eof_left) {
++                    eof_left = 144;
++                    write(2, "<EOF>", 5);
++                }
 +                TRACE_END("e");
 +            }
 +#endif
@@ -152,17 +157,19 @@
      dynarray_reset(&s->inline_fns, &s->nb_inline_fns);
 --- a/tcc.h
 +++ b/tcc.h
-@@ -1121 +1121,18 @@
+@@ -1121 +1121,20 @@
 +/* Sapling: trace the verbose self-build only, from tcc.c EOF to close.
 +   Bound even a looping compiler's output on slow firmware consoles. */
 +#ifdef PNUT_EXE_64
 +static int eof_left;
++static char eof_log[144];
++static int eof_used;
 +static void trace_end(const char *mark)
 +{
 +    if (eof_left > 0) {
 +        --eof_left;
-+        if (eof_left) write(2, mark, 1);
-+        else { write(2, "!", 1); eof_left = -1; }
++        if (eof_left) eof_log[eof_used++] = mark[0];
++        else { eof_log[eof_used++] = '!'; eof_left = -1; }
 +    }
 +}
 +#define TRACE_END(c) trace_end(c)

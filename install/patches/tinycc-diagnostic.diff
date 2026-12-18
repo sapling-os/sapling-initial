@@ -69,7 +69,7 @@
  }
  
  static void gen_inline_functions(TCCState *s)
-@@ -6967,16 +6991,49 @@
+@@ -6967,16 +6991,51 @@
                     convert it to a normal function */
                  /* A-Z, a-z identify the inline table slot, not call order. */
                  TRACE_END(i < 52 ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" + i : "?");
@@ -101,6 +101,7 @@
                  cur_text_section = text_section;
 +#ifdef PNUT_EXE_64
 +                if (i == 20) {
++                    if (eof_left) write(2, "<U>", 3);
 +                    trace_inline_active = 1;
 +                    TRACE_END("^");
 +                }
@@ -108,6 +109,7 @@
                  gen_function(sym);
 +#ifdef PNUT_EXE_64
 +                if (i == 20) {
++                    if (eof_left) write(2, "</U>", 4);
 +                    trace_inline_active = 0;
 +                    TRACE_END(">");
 +                }
