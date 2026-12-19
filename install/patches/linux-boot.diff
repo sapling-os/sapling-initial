@@ -1,0 +1,96 @@
+--- a/arch/i386/kernel/head.S
++++ b/arch/i386/kernel/head.S
+@@ -55,4 +55,29 @@
+ 	movl %eax,%fs
+ 	movl %eax,%gs
++	/* Budboot: first square below the loader text, before paging. */
++	cmpb $0x23,15(%esi)
++	jne 8f
++	cmpw $32,22(%esi)
++	jne 8f
++	movl 24(%esi),%edi
++	testl %edi,%edi
++	jz 8f
++	movzwl 36(%esi),%edx
++	movl %edx,%eax
++	shll $6,%eax
++	addl %eax,%edi
++	addl $32,%edi
++	movl $12,%ebp
++	movl $0x00ffffff,%eax
++7:
++	movl $12,%ecx
++	rep
++	stosl
++	subl $48,%edi
++	addl %edx,%edi
++	decl %ebp
++	jnz 7b
++	xorl %ebp,%ebp
++8:
+ #ifdef CONFIG_SMP
+ 	orw %bx,%bx
+--- a/init/main.c
++++ b/init/main.c
+@@ -351,4 +351,21 @@
+  */
+ 
++/* Continue the physical entry marker after setup_arch installs paging. */
++static void __init boot_square(unsigned int n)
++{
++	unsigned int x, y, stride = screen_info.lfb_linelength;
++	if (screen_info.orig_video_isVGA != 0x23 || screen_info.lfb_depth != 32 ||
++	    !screen_info.lfb_base || screen_info.lfb_height < 76 || stride < 640)
++		return;
++	/* Early fixmap has only 16 slots. Map one row at a time. */
++	for (y = 64; y < 76; y++) {
++		volatile unsigned int *row = bt_ioremap(screen_info.lfb_base +
++			y * stride + (8 + 18 * n) * 4, 48);
++		if (!row) return;
++		for (x = 0; x < 12; x++) row[x] = 0xffffff;
++		bt_iounmap((void *)row, 48);
++	}
++}
++
+ asmlinkage void __init start_kernel(void)
+ {
+@@ -362,11 +379,15 @@
+ 	printk(linux_banner);
+ 	setup_arch(&command_line);
++	boot_square(1);
+ 	printk("Kernel command line: %s\n", saved_command_line);
+ 	parse_options(command_line);
+ 	trap_init();
+ 	init_IRQ();
++	boot_square(2);
+ 	sched_init();
+ 	softirq_init();
++	boot_square(3);
+ 	time_init();
++	boot_square(4);
+ 
+ 	/*
+@@ -376,4 +397,5 @@
+ 	 */
+ 	console_init();
++	boot_square(5);
+ #ifdef CONFIG_MODULES
+ 	init_modules();
+@@ -391,5 +413,7 @@
+ 	kmem_cache_init();
+ 	sti();
++	boot_square(6);
+ 	calibrate_delay();
++	boot_square(7);
+ #ifdef CONFIG_BLK_DEV_INITRD
+ 	if (initrd_start && !initrd_below_start_ok &&
+--- a/arch/i386/kernel/time.c
++++ b/arch/i386/kernel/time.c
+@@ -794,5 +794,6 @@
+ 		count = 0;
+ 		do {
+-			count++;
++			/* Some firmware leaves PIT channel 2 unavailable. */
++			if (++count == 10000000) goto bad_ctc;
+ 		} while ((inb(0x61) & 0x20) == 0);
+ 		rdtsc(endlow,endhigh);
