@@ -10,6 +10,11 @@ exit /b 1
 
 :bootstrap_volume_found
 
+if not exists bootstrap-seeds then
+	echo "Bootstrap-seeds not found. Please restart installation"
+	exit /b 1
+endif
+
 # hex0 compilation and comparison to original hex0-seed.efi
 bootstrap-seeds\UEFI\amd64\hex0-seed.efi bootstrap-seeds\UEFI\amd64\hex0.hex0 bootstrap-seeds\UEFI\amd64\hex0-rebuilt.efi
 

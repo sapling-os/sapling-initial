@@ -246,8 +246,12 @@ tcc KF -o /linux \
     drivers/video/fbcmap.c \
     drivers/video/modedb.c \
     drivers/video/fbcon.c \
+    drivers/video/fbcon-cfb8.c \
+    drivers/video/fbcon-cfb16.c \
+    drivers/video/fbcon-cfb24.c \
     drivers/video/fbcon-cfb32.c \
     drivers/video/fonts.c \
+    drivers/video/font_8x8.c \
     drivers/video/font_8x16.c \
     drivers/video/vesafb.c \
     arch/i386/mm/init.c \

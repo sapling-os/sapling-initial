@@ -1519,18 +1519,51 @@ static void run_rc_script(void) {
     }
 }
 
-/* Both consoles use the same command loop below. */
-static int open_serial_shell(void) {
+static void shell_loop(void) {
+    char buf[LINE_MAX];
+    for (;;) {
+        char cwd[PATH_MAX];
+        reap_zombies();
+
+        print("init:");
+        if (syscall2(SYS_getcwd, (int)cwd, sizeof(cwd)) > 0) {
+            print(cwd);
+        } else {
+            print("?");
+        }
+        print("# ");
+
+        int n = syscall3(SYS_read, 0, (int)buf, sizeof(buf) - 1);
+        if (n <= 0) {
+            if (syscall0(SYS_getpid) != 1) return;
+            syscall0(SYS_pause);
+            continue;
+        }
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+        buf[n] = '\0';
+        dispatch(buf);
+    }
+}
+
+static void spawn_serial_shell(void) {
     int probe = syscall3(SYS_open, (int)"/dev/tty0", O_RDWR, 0);
-    if (probe < 0) return 0;
+    if (probe < 0) return;
     syscall1(SYS_close, probe);
-    if (syscall0(SYS_fork) != 0) return 0;
+
+    int pid = syscall0(SYS_fork);
+    if (pid != 0) return;
 
     int fd = syscall3(SYS_open, (int)"/dev/ttyS0", O_RDWR, 0);
     if (fd < 0) syscall1(SYS_exit, 0);
-    for (int i = 0; i < 3; i++) syscall2(SYS_dup2, fd, i);
+    syscall2(SYS_dup2, fd, 0);
+    syscall2(SYS_dup2, fd, 1);
+    syscall2(SYS_dup2, fd, 2);
     if (fd > 2) syscall1(SYS_close, fd);
-    return 1;
+
+    print("\nBUDBOOT SERIAL SHELL\n");
+    print("Type 'help' for available commands.\n\n");
+    shell_loop();
+    syscall1(SYS_exit, 0);
 }
 
 int c_main(int argc, char **argv, char **envp) {
@@ -1559,36 +1592,12 @@ int c_main(int argc, char **argv, char **envp) {
         mount_source_volume();
         run_rc_script();
 
-        if (open_serial_shell()) {
-            my_pid = syscall0(SYS_getpid);
-            print("\nBUDBOOT SERIAL SHELL\n");
-        } else {
-            print("\nBUDBOOT INIT SHELL (PID 1)\n");
-        }
+        spawn_serial_shell();
+
+        print("\nBUDBOOT INIT SHELL (PID 1)\n");
         print("Type 'help' for available commands.\n\n");
     }
 
-    char buf[LINE_MAX];
-    for (;;) {
-        char cwd[PATH_MAX];
-        reap_zombies();
-
-        print("init:");
-        if (syscall2(SYS_getcwd, (int)cwd, sizeof(cwd)) > 0) {
-            print(cwd);
-        } else {
-            print("?");
-        }
-        print("# ");
-
-        int n = syscall3(SYS_read, 0, (int)buf, sizeof(buf) - 1);
-        if (n <= 0) {
-            if (my_pid != 1) return last_status; /* EOF in subshell */
-            syscall0(SYS_pause);
-            continue;
-        }
-        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
-        buf[n] = '\0';
-        dispatch(buf);
-    }
+    shell_loop();
+    return last_status;
 }

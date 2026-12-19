@@ -1,23 +1,52 @@
+diff --git a/M2libc/amd64/uefi/bootstrap.c b/M2libc/amd64/uefi/bootstrap.c
+index 678b1bf..077e12b 100644
 --- a/M2libc/amd64/uefi/bootstrap.c
 +++ b/M2libc/amd64/uefi/bootstrap.c
-@@ -57,0 +58 @@ enum
+@@ -55,10 +55,12 @@ enum
+ 	EFI_FILE_MODE_WRITE = 2,
+ 	EFI_FILE_READ_ONLY = 1,
+ 	EFI_ALLOCATE_ANY_PAGES = 0,
 +	EFI_ALLOCATE_MAX_ADDRESS = 1,
-@@ -61,0 +63 @@ void exit(unsigned value);
+ 	EFI_LOADER_DATA = 2,
+ };
+ 
+ void exit(unsigned value);
 +void fputs(char* s, FILE* f);
-@@ -261 +263 @@ char _read(FILE* f, unsigned size, FUNCT
+ 
+ void* _image_handle;
+ void* _root_device;
+@@ -258,13 +260,14 @@ char _read(FILE* f, unsigned size, FUNCTION read)
+ 	    ":_read_end");
+ }
+ 
 -long _write(FILE* f, unsigned size, char c, FUNCTION write)
 +long _write(FILE* f, unsigned size, char* buffer, FUNCTION write)
-@@ -263 +265 @@ long _write(FILE* f, unsigned size, char
+ {
 -	/* fout->write(fout, &size, &c) */
 +	/* fout->write(fout, &size, buffer) */
-@@ -267,0 +270 @@ long _write(FILE* f, unsigned size, char
+ 	asm("lea_rcx,[rbp+DWORD] %-8"
+ 	    "mov_rcx,[rcx]"
+ 	    "lea_rdx,[rbp+DWORD] %-16"
+ 	    "lea_r8,[rbp+DWORD] %-24"
 +	    "mov_r8,[r8]"
-@@ -278 +281 @@ long _write(FILE* f, unsigned size, char
+ 	    "lea_rax,[rbp+DWORD] %-32"
+ 	    "mov_rax,[rax]"
+ 	    "push_rsp"
+@@ -275,8 +278,9 @@ long _write(FILE* f, unsigned size, char c, FUNCTION write)
+ 	    "mov_rsp,[rsp+BYTE] %40");
+ }
+ 
 -void _write_stdout(void* con_out, int c, FUNCTION output_string)
 +void _write_stdout(void* con_out, long c, FUNCTION output_string)
-@@ -279,0 +283 @@ void _write_stdout(void* con_out, int c,
+ {
 +	c = c & 0xFFFF;
-@@ -292,0 +297,18 @@ void _write_stdout(void* con_out, int c,
+ 	asm("lea_rcx,[rbp+DWORD] %-8"
+ 	    "mov_rcx,[rcx]"
+ 	    "lea_rdx,[rbp+DWORD] %-16"
+@@ -290,6 +294,29 @@ void _write_stdout(void* con_out, int c, FUNCTION output_string)
+ 	    "mov_rsp,[rsp+BYTE] %40");
+ }
+ 
 +char* _write_buffer;
 +unsigned _write_buffer_count;
 +struct efi_file_protocol* _write_buffer_file;
@@ -26,6 +55,11 @@
 +{
 +	long status;
 +	if(0 == _write_buffer_count) return;
++	if((0 == _write_buffer) || (0 == _write_buffer_file))
++	{
++		fputs("M2.efi: no write buffer\n", stderr);
++		exit(EXIT_FAILURE);
++	}
 +	status = _write(_write_buffer_file, _write_buffer_count, _write_buffer, _write_buffer_file->write);
 +	if(0 != status)
 +	{
@@ -36,13 +70,31 @@
 +	_write_buffer_file = NULL;
 +}
 +
-@@ -382 +404 @@ FILE* _open(void* _rootdir, char* name,
+ void* _open_protocol(void* handle, struct efi_guid* protocol, void* agent_handle, void* controller_handle, long attributes, FUNCTION open_protocol)
+ {
+ 	asm("lea_rcx,[rbp+DWORD] %-8"
+@@ -379,7 +406,7 @@ FILE* _open(void* _rootdir, char* name, long mode, long attributes, FUNCTION ope
+ 	    "pop_rax");
+ }
+ 
 -FILE* _close(FILE* f, FUNCTION close)
 +long _close(FILE* f, FUNCTION close)
-@@ -459 +481 @@ void fputc(char c, FILE* f)
+ {
+ 	asm("lea_rcx,[rbp+DWORD] %-8"
+ 	    "mov_rcx,[rcx]"
+@@ -456,7 +483,7 @@ unsigned fread(char* buffer, unsigned size, unsigned count, FILE* f) {
+ 
+ void fputc(char c, FILE* f)
+ {
 -	unsigned size = 1;
 +	struct efi_file_protocol* file = f;
-@@ -470,2 +492,11 @@ void fputc(char c, FILE* f)
+ 	/* In UEFI StdErr might not be printing stuff to console, so just use stdout */
+ 	if(f == stdout || f == stderr)
+ 	{
+@@ -467,8 +494,17 @@ void fputc(char c, FILE* f)
+ 		}
+ 		return;
+ 	}
 -	struct efi_file_protocol* file = f;
 -	_write(file, size, c, file->write);
 +	if(file != _write_buffer_file)
@@ -56,7 +108,34 @@
 +	{
 +		_flush_write_buffer();
 +	}
-@@ -523,0 +555,14 @@ int fclose(FILE* stream)
+ }
+ 
+ unsigned fwrite(char* buffer, unsigned size, unsigned count, FILE* f) {
+@@ -504,7 +540,6 @@ FILE* fopen(char* filename, char* mode)
+ {
+ 	char* wide_filename = _posix_path_to_uefi(filename);
+ 	FILE* f;
+-	long status;
+ 	if('w' == mode[0])
+ 	{
+ 		long mode = 1 << 63; /* EFI_FILE_MODE_CREATE = 0x8000000000000000 */
+@@ -515,12 +550,33 @@ FILE* fopen(char* filename, char* mode)
+ 	{       /* Everything else is a read */
+ 		f = _open(_rootdir, wide_filename, EFI_FILE_MODE_READ, EFI_FILE_READ_ONLY, _rootdir->open);
+ 	}
++	if(0 == f)
++	{
++		fputs("M2.efi: unable to open ", stdout);
++		fputs(filename, stdout);
++		fputs("\n", stdout);
++		exit(EXIT_FAILURE);
++	}
+ 	return f;
+ }
+ 
+ int fclose(FILE* stream)
+ {
+ 	struct efi_file_protocol* file = stream;
 +	long status;
 +	if(file == _write_buffer_file)
 +	{
@@ -71,7 +150,13 @@
 +		 * writes. This handle is intentionally leaked until root-caused. */
 +		return 0;
 +	}
-@@ -533 +578,6 @@ void* malloc(int size)
+ 	return _close(file, file->close);
+ }
+ 
+@@ -530,7 +586,12 @@ void* malloc(int size)
+ 	if(NULL == _brk_ptr)
+ 	{
+ 		unsigned pages = PAGE_NUM; /* 64 MiB = 16384 * 4 KiB pages */
 -		_malloc_ptr = _allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, _malloc_ptr, _system->boot_services->allocate_pages);
 +		_malloc_ptr = 0xFFFFF000;
 +		_malloc_ptr = _allocate_pages(EFI_ALLOCATE_MAX_ADDRESS, EFI_LOADER_DATA, pages, _malloc_ptr, _system->boot_services->allocate_pages);
@@ -79,63 +164,138 @@
 +		{
 +			_malloc_ptr = _allocate_pages(EFI_ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, pages, _malloc_ptr, _system->boot_services->allocate_pages);
 +		}
-@@ -580 +630 @@ void exit(unsigned value)
+ 		if(_malloc_ptr == 0)
+ 		{
+ 			return 0;
+@@ -577,33 +638,86 @@ void exit(unsigned value)
+ 	goto FUNCTION__exit;
+ }
+ 
 -void _posix_path_to_uefi(char *narrow_string)
 +char* _posix_path_to_uefi(char *narrow_string)
-@@ -584,2 +634,6 @@ void _posix_path_to_uefi(char *narrow_st
+ {
+-	unsigned length = strlen(narrow_string) + 1;
+-	char *wide_string = calloc(length, 2);
 -	unsigned i;
 -	for(i = 0; i < length; i = i + 1)
++	unsigned length = strlen(narrow_string);
 +	unsigned i = 0;
 +	unsigned out = 0;
-+	unsigned start;
++	char *wide_string = calloc(length + 1, 2);
 +
-+	/* Resolve whole components relative to the boot volume root. */
-+	while(narrow_string[i] != 0)
-@@ -587 +641,14 @@ void _posix_path_to_uefi(char *narrow_st
++	while(i < length && (narrow_string[i] == '/' || narrow_string[i] == '\\')) i = i + 1;
++
++	while(i < length)
+ 	{
 -		if(narrow_string[i] == '/')
-+		start = i;
-+		while((narrow_string[i] != 0) && (narrow_string[i] != '/') && (narrow_string[i] != '\\')) i = i + 1;
-+		if(((i - start) == 1) && (narrow_string[start] == '.')) start = i;
-+		if((i - start) == 2)
-+		if((narrow_string[start] == '.') && (narrow_string[start + 1] == '.'))
++		if(narrow_string[i] == '/' || narrow_string[i] == '\\')
 +		{
-+			while(out > 0)
-+			{
-+				out = out - 1;
-+				if(wide_string[2 * out] == '\\') break;
-+			}
-+			start = i;
++			i = i + 1;
 +		}
-+		if((start < i) && (out > 0))
-@@ -589 +656,2 @@ void _posix_path_to_uefi(char *narrow_st
++		else if(narrow_string[i] == '.')
+ 		{
 -			wide_string[2 * i] = '\\';
-+			wide_string[2 * out] = '\\';
-+			out = out + 1;
-@@ -591 +659 @@ void _posix_path_to_uefi(char *narrow_st
--		else
-+		while(start < i)
-@@ -593 +661,3 @@ void _posix_path_to_uefi(char *narrow_st
++			if((i + 1) >= length || narrow_string[i + 1] == '/' || narrow_string[i + 1] == '\\')
++			{
++				i = i + 1;
++			}
++			else if(narrow_string[i + 1] == '.')
++			{
++				if((i + 2) >= length || narrow_string[i + 2] == '/' || narrow_string[i + 2] == '\\')
++				{
++					if(out > 0)
++					{
++						if(wide_string[2 * (out - 1)] == '\\') out = out - 1;
++						while(out > 0 && wide_string[2 * (out - 1)] != '\\') out = out - 1;
++						if(out > 0) out = out - 1;
++					}
++					i = i + 2;
++				}
++				else
++				{
++					wide_string[2 * out] = narrow_string[i];
++					out = out + 1;
++					i = i + 1;
++				}
++			}
++			else
++			{
++				wide_string[2 * out] = narrow_string[i];
++				out = out + 1;
++				i = i + 1;
++			}
+ 		}
+ 		else
+ 		{
 -			wide_string[2 * i] = narrow_string[i];
-+			wide_string[2 * out] = narrow_string[start];
++			wide_string[2 * out] = narrow_string[i];
 +			out = out + 1;
-+			start = start + 1;
-@@ -594,0 +665 @@ void _posix_path_to_uefi(char *narrow_st
-+		if(narrow_string[i] != 0) i = i + 1;
-@@ -595,0 +667 @@ void _posix_path_to_uefi(char *narrow_st
++			i = i + 1;
++		}
++
++		if(i < length && (narrow_string[i] == '/' || narrow_string[i] == '\\'))
++		{
++			if(out > 0 && wide_string[2 * (out - 1)] != '\\')
++			{
++				wide_string[2 * out] = '\\';
++				out = out + 1;
++			}
++			i = i + 1;
+ 		}
+ 	}
++
++	if(out > 0 && wide_string[2 * (out - 1)] == '\\') out = out - 1;
 +	wide_string[2 * out] = 0;
-@@ -602,2 +674,3 @@ char* wide2string(char *wide_string, uns
+ 	return wide_string;
+ }
+ 
+ char* wide2string(char *wide_string, unsigned length)
+ {
+ 	unsigned i;
 -	char *narrow_string = calloc(length, 1);
 -	for(i = 0; i < length; i = i + 1)
 +	unsigned chars = length / 2;
 +	char *narrow_string = calloc(chars + 1, 1);
 +	for(i = 0; i < chars; i = i + 1)
-@@ -606,0 +680 @@ char* wide2string(char *wide_string, uns
+ 	{
+ 		narrow_string[i] = wide_string[2 * i];
+ 	}
 +	narrow_string[chars] = 0;
-@@ -663,0 +738,3 @@ void _init()
+ 	return narrow_string;
+ }
+ 
+@@ -658,9 +772,24 @@ void process_load_options(char* load_options)
+ {
+ 	/* Allocate user stack, UEFI stack is not big enough for compilers */
+ 	__user_stack = malloc(USER_STACK_SIZE);
++	if(0 == __user_stack)
++	{
++		fputs("M2.efi: no user stack\n", stderr);
++		exit(EXIT_FAILURE);
++	}
+ 	_malloc_start = __user_stack;
+ 	/* Go to the other end of allocated memory, as stack grows downwards)*/
+ 	__user_stack = __user_stack + USER_STACK_SIZE;
 +
 +	/* Buffer file writes so real hardware does not need one UEFI call per byte */
-+	_write_buffer = malloc(65536);
++	_write_buffer = calloc(1, 65536);
++	if(0 == _write_buffer)
++	{
++		fputs("M2.efi: no write buffer\n", stderr);
++		exit(EXIT_FAILURE);
++	}
++	_write_buffer_count = 0;
++	_write_buffer_file = NULL;
+ 
+ 	/* Process command line arguments */
+ 	EFI_LOADED_IMAGE_PROTOCOL_GUID = calloc(1, sizeof(struct efi_guid));
+
+diff --git a/install/stage0-uefi/amd64/cc_amd64.M1 b/install/stage0-uefi/amd64/cc_amd64.M1
 --- a/amd64/cc_amd64.M1
 +++ b/amd64/cc_amd64.M1
-@@ -347,0 +348 @@ DEFINE NULL 0000000000000000
+@@ -346,4 +346,5 @@
+     mov_rax, %0x800000                  # Allocate 8 MiB for user stack
+     call %malloc
 +    mov_rax,[rip+DWORD] %malloc_pointer
+     mov_[rip+DWORD],rax %user_stack     # Set user stack
+     call %exit_uefi_stack               # Switch to user stack
