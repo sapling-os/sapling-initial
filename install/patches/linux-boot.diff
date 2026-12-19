@@ -77,17 +77,122 @@
 +	boot_square(5);
  #ifdef CONFIG_MODULES
  	init_modules();
-@@ -391,5 +414,7 @@
+@@ -391,5 +414,11 @@
  	kmem_cache_init();
  	sti();
 +	boot_square(6);
++	{
++		extern void check_boot_ticks(int);
++		check_boot_ticks(strstr(saved_command_line, "sapling_lapic") != NULL);
++	}
  	calibrate_delay();
 +	boot_square(7);
  #ifdef CONFIG_BLK_DEV_INITRD
  	if (initrd_start && !initrd_below_start_ok &&
 --- a/arch/i386/kernel/time.c
 +++ b/arch/i386/kernel/time.c
-@@ -721,25 +721,26 @@
+@@ -643,4 +643,91 @@
+  * we later on can estimate the time of day more exactly.
+  */
++/* The legacy PIC may never receive PIT interrupts on UEFI systems.
++ * Reuse the IRQ0 entry and timer action with a local periodic source. */
++static int local_ticks, x2mode;
++static volatile unsigned int *tick_mmio;
++
++static unsigned int tick_read(unsigned int reg)
++{
++	unsigned int low, high;
++	if (!x2mode) return tick_mmio[reg / 4];
++	rdmsr(0x800 + reg / 16, low, high);
++	return low;
++}
++
++static void tick_write(unsigned int reg, unsigned int value)
++{
++	if (x2mode) wrmsr(0x800 + reg / 16, value, 0);
++	else tick_mmio[reg / 4] = value;
++}
++
++static void tick_mask(unsigned int irq) { tick_write(0x320, 0x30020); }
++static void tick_enable(unsigned int irq) { tick_write(0x320, 0x20020); }
++static void tick_ack(unsigned int irq) { tick_write(0xb0, 0); }
++static void tick_end(unsigned int irq) { }
++static unsigned int tick_start(unsigned int irq) { tick_enable(irq); return 0; }
++static struct hw_interrupt_type tick_chip = {
++	"local-timer", tick_start, tick_mask, tick_enable, tick_mask, tick_ack, tick_end, NULL
++};
++
++extern void boot_square(unsigned int);
++
++static int __init ticks_running(void)
++{
++	unsigned long start = jiffies;
++	unsigned int i;
++	for (i = 0; i < 20000000; i++) {
++		if (jiffies - start >= 3) return 1;
++		__asm__ __volatile__("rep; nop");
++	}
++	return 0;
++}
++
++void __init check_boot_ticks(int force)
++{
++	unsigned int base, high, start, now, period, i, khz = cpu_khz;
++	if (!force && ticks_running()) return;
++	boot_square(14);
++	if (!cpu_has_apic || !cpu_has_tsc) goto failed;
++	/* If PIT channel 2 failed too, use the CPU base frequency. */
++	if (!khz && cpuid_eax(0) >= 0x16)
++		khz = (cpuid_eax(0x16) & 65535) * 1000;
++	if (!khz || khz > 10000000) goto failed;
++	rdmsr(0x1b, base, high);
++	if (!(base & 0x800) || high) goto failed;
++	x2mode = base & 0x400;
++	if (!x2mode) {
++		set_fixmap_nocache(FIX_BOOT_TIMER, base & 0xfffff000);
++		tick_mmio = (volatile unsigned int *)fix_to_virt(FIX_BOOT_TIMER);
++	}
++	cli();
++	irq_desc[0].handler->disable(0);
++	tick_write(0xf0, tick_read(0xf0) | 0x100);
++	tick_write(0x80, 0);
++	tick_mask(0);
++	tick_write(0x3e0, 3); /* divide by 16 */
++	tick_write(0x380, 0xffffffff);
++	rdtscl(start);
++	for (i = 0; i < 10000000; i++) {
++		rdtscl(now);
++		if (now - start >= khz * (1000 / HZ)) break;
++	}
++	period = 0xffffffff - tick_read(0x390);
++	if (i == 10000000 || period < 16 || period == 0xffffffff) goto failed;
++	irq_desc[0].handler = &tick_chip;
++	local_ticks = 1;
++	delay_at_last_interrupt = 0;
++	rdtscl(last_tsc_low);
++	tick_enable(0);
++	tick_write(0x380, period);
++	sti();
++	if (!ticks_running()) goto failed;
++	boot_square(15);
++	printk("Using local APIC timer for IRQ0 (%u counts per tick)\n", period);
++	return;
++failed:
++	panic("No working boot timer");
++}
++
+ static void timer_interrupt(int irq, void *dev_id, struct pt_regs *regs)
+ {
+@@ -656,5 +743,7 @@
+ 	write_lock(&xtime_lock);
+ 
+-	if(use_cyclone)
++	if (local_ticks) {
++		rdtscl(last_tsc_low);
++	} else if(use_cyclone)
+ 		mark_timeoffset_cyclone();
+ 	else if (use_tsc) {
+@@ -721,25 +810,26 @@
  
  	spin_lock(&rtc_lock);
 -	/* The Linux interpretation of the CMOS clock register contents:
@@ -134,7 +239,7 @@
 +#undef SNAP_READ
  	  {
  	    BCD_TO_BIN(sec);
-@@ -794,5 +795,6 @@
+@@ -794,5 +884,6 @@
  		count = 0;
  		do {
 -			count++;
@@ -142,7 +247,7 @@
 +			if (++count == 1000000) goto bad_ctc;
  		} while ((inb(0x61) & 0x20) == 0);
  		rdtsc(endlow,endhigh);
-@@ -835,9 +837,13 @@
+@@ -835,9 +926,13 @@
  }
  
 +extern void boot_square(unsigned int);
@@ -156,19 +261,19 @@
 +	boot_square(9);
  	xtime.tv_usec = 0;
  
-@@ -868,4 +874,5 @@
+@@ -868,4 +963,5 @@
   
   	dodgy_tsc();
 +	boot_square(10);
  
   	if(use_cyclone)
-@@ -874,4 +881,5 @@
+@@ -874,4 +970,5 @@
  	if (cpu_has_tsc) {
  		unsigned long tsc_quotient = calibrate_tsc();
 +		boot_square(11);
  		if (tsc_quotient) {
  			fast_gettimeoffset_quotient = tsc_quotient;
-@@ -922,5 +930,7 @@
+@@ -922,5 +1019,7 @@
  	setup_irq(CO_IRQ_TIMER, &irq0);
  #else
 +	boot_square(12);
@@ -176,3 +281,11 @@
 +	boot_square(13);
  #endif
  }
+--- a/include/asm/fixmap.h
++++ b/include/asm/fixmap.h
+@@ -50,4 +50,5 @@
+  */
+ enum fixed_addresses {
++	FIX_BOOT_TIMER,
+ #ifdef CONFIG_X86_LOCAL_APIC
+ 	FIX_APIC_BASE,	/* local (CPU) APIC) -- required for SMP or not */
