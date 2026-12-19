@@ -32,20 +32,21 @@
  	orw %bx,%bx
 --- a/init/main.c
 +++ b/init/main.c
-@@ -351,4 +351,21 @@
+@@ -351,4 +351,22 @@
   */
  
 +/* Continue the physical entry marker after setup_arch installs paging. */
-+static void __init boot_square(unsigned int n)
++void __init boot_square(unsigned int n)
 +{
 +	unsigned int x, y, stride = screen_info.lfb_linelength;
 +	if (screen_info.orig_video_isVGA != 0x23 || screen_info.lfb_depth != 32 ||
 +	    !screen_info.lfb_base || screen_info.lfb_height < 76 || stride < 640)
 +		return;
 +	/* Early fixmap has only 16 slots. Map one row at a time. */
++	if (n >= 8 && screen_info.lfb_height < 94) return;
 +	for (y = 64; y < 76; y++) {
 +		volatile unsigned int *row = bt_ioremap(screen_info.lfb_base +
-+			y * stride + (8 + 18 * n) * 4, 48);
++			(y + 18 * (n / 8)) * stride + (8 + 18 * (n % 8)) * 4, 48);
 +		if (!row) return;
 +		for (x = 0; x < 12; x++) row[x] = 0xffffff;
 +		bt_iounmap((void *)row, 48);
@@ -54,7 +55,7 @@
 +
  asmlinkage void __init start_kernel(void)
  {
-@@ -362,11 +379,15 @@
+@@ -362,11 +380,15 @@
  	printk(linux_banner);
  	setup_arch(&command_line);
 +	boot_square(1);
@@ -70,13 +71,13 @@
 +	boot_square(4);
  
  	/*
-@@ -376,4 +397,5 @@
+@@ -376,4 +398,5 @@
  	 */
  	console_init();
 +	boot_square(5);
  #ifdef CONFIG_MODULES
  	init_modules();
-@@ -391,5 +413,7 @@
+@@ -391,5 +414,7 @@
  	kmem_cache_init();
  	sti();
 +	boot_square(6);
@@ -86,11 +87,92 @@
  	if (initrd_start && !initrd_below_start_ok &&
 --- a/arch/i386/kernel/time.c
 +++ b/arch/i386/kernel/time.c
-@@ -794,5 +794,6 @@
+@@ -721,25 +721,26 @@
+ 
+ 	spin_lock(&rtc_lock);
+-	/* The Linux interpretation of the CMOS clock register contents:
+-	 * When the Update-In-Progress (UIP) flag goes from 1 to 0, the
+-	 * RTC registers show the second which has precisely just started.
+-	 * Let's hope other operating systems interpret the RTC the same way.
+-	 */
+-	/* read RTC exactly on falling edge of update flag */
+-	for (i = 0 ; i < 1000000 ; i++)	/* may take up to 1 second... */
+-		if (CMOS_READ(RTC_FREQ_SELECT) & RTC_UIP)
+-			break;
+-	for (i = 0 ; i < 1000000 ; i++)	/* must try at least 2.228 ms */
+-		if (!(CMOS_READ(RTC_FREQ_SELECT) & RTC_UIP))
++	/* Take a stable snapshot without waiting for a full RTC second.
++	 * Avoid the port 0x80 delay writes in CMOS_READ on UEFI machines. */
++#define SNAP_READ(reg) ({ outb((reg), RTC_PORT(0)); inb(RTC_PORT(1)); })
++	for (i = 0; i < 1024; i++) {
++		if (SNAP_READ(RTC_FREQ_SELECT) & RTC_UIP)
++			continue;
++		sec = SNAP_READ(RTC_SECONDS);
++		min = SNAP_READ(RTC_MINUTES);
++		hour = SNAP_READ(RTC_HOURS);
++		day = SNAP_READ(RTC_DAY_OF_MONTH);
++		mon = SNAP_READ(RTC_MONTH);
++		year = SNAP_READ(RTC_YEAR);
++		if (sec == SNAP_READ(RTC_SECONDS) &&
++		    !(SNAP_READ(RTC_FREQ_SELECT) & RTC_UIP))
+ 			break;
+-	do { /* Isn't this overkill ? UIP above should guarantee consistency */
+-		sec = CMOS_READ(RTC_SECONDS);
+-		min = CMOS_READ(RTC_MINUTES);
+-		hour = CMOS_READ(RTC_HOURS);
+-		day = CMOS_READ(RTC_DAY_OF_MONTH);
+-		mon = CMOS_READ(RTC_MONTH);
+-		year = CMOS_READ(RTC_YEAR);
+-	} while (sec != CMOS_READ(RTC_SECONDS));
+-	if (!(CMOS_READ(RTC_CONTROL) & RTC_DM_BINARY) || RTC_ALWAYS_BCD)
++	}
++	if (i == 1024 || sec > 0x59 || mon == 0 || mon > 0x12) {
++		spin_unlock(&rtc_lock);
++		return 0;
++	}
++	if (RTC_ALWAYS_BCD || !(SNAP_READ(RTC_CONTROL) & RTC_DM_BINARY))
++#undef SNAP_READ
+ 	  {
+ 	    BCD_TO_BIN(sec);
+@@ -794,5 +795,6 @@
  		count = 0;
  		do {
 -			count++;
 +			/* Some firmware leaves PIT channel 2 unavailable. */
-+			if (++count == 10000000) goto bad_ctc;
++			if (++count == 1000000) goto bad_ctc;
  		} while ((inb(0x61) & 0x20) == 0);
  		rdtsc(endlow,endhigh);
+@@ -835,9 +837,13 @@
+ }
+ 
++extern void boot_square(unsigned int);
++
+ void __init time_init(void)
+ {
+ 	extern int x86_udelay_tsc;
+ 	
++	boot_square(8);
+ 	xtime.tv_sec = get_cmos_time();
++	boot_square(9);
+ 	xtime.tv_usec = 0;
+ 
+@@ -868,4 +874,5 @@
+  
+  	dodgy_tsc();
++	boot_square(10);
+ 
+  	if(use_cyclone)
+@@ -874,4 +881,5 @@
+ 	if (cpu_has_tsc) {
+ 		unsigned long tsc_quotient = calibrate_tsc();
++		boot_square(11);
+ 		if (tsc_quotient) {
+ 			fast_gettimeoffset_quotient = tsc_quotient;
+@@ -922,5 +930,7 @@
+ 	setup_irq(CO_IRQ_TIMER, &irq0);
+ #else
++	boot_square(12);
+ 	setup_irq(0, &irq0);
++	boot_square(13);
+ #endif
+ }
