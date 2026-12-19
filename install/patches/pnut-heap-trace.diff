@@ -1,101 +1,141 @@
 --- a/portable_libc/src/stdlib.c
 +++ b/portable_libc/src/stdlib.c
-@@ -27,8 +27,35 @@
+@@ -27,4 +27,120 @@
  static size_t align8(size_t n) { return (n + 7) & ~(size_t)7; }
 
 +#if defined(PNUT_EXE_64) && defined(TCC_TARGET_I386)
-+void trace_heap(int phase, int bytes, int visited, int count, int used);
++/* Bootstrap compiler only. Keep reusable ranges outside the heap so
++ * damage to a freed header cannot turn the search into a cycle.
++ * Search newest first, preserving the original first-fit order. */
++#define FREE_SLOTS 262144
++static int offsets[FREE_SLOTS];
++static int lengths[FREE_SLOTS];
 +static int free_count;
++static int duplicate_reported;
++void trace_heap(int phase, int bytes, int visited, int count, int used);
 +#define HEAP_TRACE(p) trace_heap(p, size, visited, free_count, _heap_alloc)
 +
-+/* Stop before following a damaged link. Count insertions and removals
-+ * independently so even a multi-node cycle has a finite walk. */
-+static void check_link(struct _blk *node, int visited, int size) {
-+  int fault = 0;
-+  if (visited > free_count) fault = 90;
-+  else if ((char*)node < _heap || (char*)node > _heap + _heap_alloc - HDR) fault = 91;
-+  else if (((char*)node - _heap) % 8 != 0) fault = 92;
-+  else if (node->size == 0 || node->size > _heap_alloc - ((char*)node - _heap) - HDR) fault = 93;
-+  else if (node == node->next) fault = 94;
-+  if (fault) {
-+    HEAP_TRACE(fault);
-+    fprintf(stderr, "heap fault %d walk %d count %d\n", fault, visited, free_count);
-+    exit(1);
++static void heap_error(int code, int off, int size) {
++  trace_heap(code, size, 0, free_count, _heap_alloc);
++  fprintf(stderr, "heap fault %d offset %d bytes %d count %d\n",
++          code, off, size, free_count);
++  exit(1);
++}
++
++static void remove_range(int i) {
++  free_count--;
++  while (i < free_count) {
++    offsets[i] = offsets[i + 1];
++    lengths[i] = lengths[i + 1];
++    i++;
 +  }
 +}
-+#define TRACE_LIST
-+#endif
 +
- void *malloc(size_t size) {
-   struct _blk **pp;
-   struct _blk *b;
-   size_t need;
-+#ifdef TRACE_LIST
++void *malloc(size_t size) {
++  struct _blk *b;
++  int i, off;
 +  int visited = 0;
 +  HEAP_TRACE(10);
-+#endif
-   if (size <= 0) return 0;
-   size = align8(size);
-@@ -38,5 +65,14 @@
-   while (*pp != 0) {
-     b = *pp;
-+#ifdef TRACE_LIST
++  if (!size || size > HEAP_SIZE - HDR) return 0;
++  size = align8(size);
++  for (i = free_count - 1; i >= 0; i--) {
 +    visited++;
 +    if ((visited & (visited - 1)) == 0) HEAP_TRACE(11);
-+    check_link(b, visited, size);
-+#endif
-     if (b->size >= size) {
-+#ifdef TRACE_LIST
-+      HEAP_TRACE(12);
-+      free_count--;
-+#endif
-       *pp = b->next;
-       b->size = size;
-@@ -46,4 +82,8 @@
-   }
-
-+#ifdef TRACE_LIST
-+  HEAP_TRACE(13);
-+  if (_heap_alloc + need > HEAP_SIZE) HEAP_TRACE(95);
-+#endif
-   if (_heap_alloc + need > HEAP_SIZE) return 0;
-   b = (struct _blk*)(_heap + _heap_alloc);
-@@ -58,4 +98,8 @@
-   struct _blk *prev;
-   char *end;
-+#ifdef TRACE_LIST
-+  int visited;
++    if (lengths[i] >= size) break;
++  }
++  if (i >= 0) {
++    HEAP_TRACE(12);
++    off = offsets[i];
++    if (off < 0 || off > _heap_alloc - HDR || off % 8 != 0)
++      heap_error(91, off, size);
++    if (lengths[i] > _heap_alloc - off - HDR) heap_error(93, off, size);
++    b = (struct _blk*)(_heap + off);
++    if (b->next != 0 || b->size != lengths[i]) heap_error(96, off, size);
++    remove_range(i);
++  } else {
++    HEAP_TRACE(13);
++    if (size > HEAP_SIZE - HDR - _heap_alloc) heap_error(95, _heap_alloc, size);
++    b = (struct _blk*)(_heap + _heap_alloc);
++    _heap_alloc += size + HDR;
++  }
++  b->size = size;
++  b->next = b; /* live allocation tag, never followed */
++  return (char*)b + HDR;
++}
++
++static struct _blk *live_block(void *ptr, int freeing) {
++  struct _blk *b;
++  int off, i;
++  if ((char*)ptr < _heap + HDR || (char*)ptr >= _heap + _heap_alloc)
++    heap_error(91, (char*)ptr - _heap, _heap_alloc);
++  off = (char*)ptr - _heap - HDR;
++  if (off % 8 != 0) heap_error(92, off, 0);
++  b = (struct _blk*)(_heap + off);
++  if (freeing && b->next == 0) {
++    for (i = free_count - 1; i >= 0; i--) {
++      if (offsets[i] == off && lengths[i] == b->size) {
++        /* Already reusable. Never publish the same storage twice. */
++        if (!duplicate_reported) {
++          duplicate_reported = 1;
++          fprintf(stderr, "duplicate free offset %d bytes %d depth %d\n",
++                  off, (int)b->size, free_count - i);
++        }
++        return 0;
++      }
++    }
++  }
++  if (off > _heap_alloc - HDR || b->next != b) heap_error(97, off, b->size);
++  if (!b->size || b->size > _heap_alloc - off - HDR || b->size % 8 != 0)
++    heap_error(93, off, b->size);
++  return b;
++}
++
++void free(void *ptr) {
++  struct _blk *b;
++  int i, off;
++  int visited = 0;
 +  int size = 0;
-+#endif
-   if (ptr == 0) return;
-   b = (struct _blk*)((char*)ptr - HDR);
-@@ -68,9 +112,21 @@
-       prev = 0;
-       cur = _free_list;
-+#ifdef TRACE_LIST
-+      visited = 0;
++  if (!ptr) return;
++  if ((char*)ptr < _heap + HDR || (char*)ptr >= _heap + _heap_alloc) return;
++  b = live_block(ptr, 1);
++  if (!b) return;
++  off = (char*)b - _heap;
++  b->next = 0;
++  if (off + HDR + b->size == _heap_alloc) {
++    _heap_alloc = off;
++    for (;;) {
 +      HEAP_TRACE(14);
-+      while (cur != 0) {
-+        visited++;
-+        check_link(cur, visited, size);
-+        if ((char*)cur + cur->size + HDR == _heap + _heap_alloc) break;
-+#else
-       while (cur != 0 && (char*)cur + cur->size + HDR != _heap + _heap_alloc) {
-+#endif
-         prev = cur;
-         cur = cur->next;
-       }
-       if (cur == 0) break;
-+#ifdef TRACE_LIST
-+      free_count--;
-+#endif
-       if (prev == 0) _free_list = cur->next; else prev->next = cur->next;
-       _heap_alloc = (char*)cur - _heap;
-@@ -79,4 +135,7 @@
-   }
-
-+#ifdef TRACE_LIST
++      for (i = free_count - 1; i >= 0; i--) {
++        if (offsets[i] + HDR + lengths[i] == _heap_alloc) break;
++      }
++      if (i < 0) return;
++      _heap_alloc = offsets[i];
++      remove_range(i);
++    }
++  }
++  if (free_count >= FREE_SLOTS) heap_error(98, off, b->size);
++  offsets[free_count] = off;
++  lengths[free_count] = b->size;
 +  free_count++;
++}
++#else
+ void *malloc(size_t size) {
+   struct _blk **pp;
+@@ -83,4 +199,6 @@
+ }
+
 +#endif
-   b->next = _free_list;
-   _free_list = b;
++
+ void *calloc(size_t n, size_t size) {
+   size_t total;
+@@ -102,5 +220,10 @@
+   if (size == 0) { free(ptr); return 0; }
+
++#ifdef FREE_SLOTS
++  b = live_block(ptr, 0);
++  if (size > HEAP_SIZE - HDR) return 0;
++#else
+   b = (struct _blk*)((char*)ptr - HDR);
++#endif
+   old_size = b->size;
+   if (old_size >= size) return ptr;
