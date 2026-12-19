@@ -216,6 +216,56 @@ static int is_alnum(char c) {
     return is_alpha(c) || (c >= '0' && c <= '9');
 }
 
+static int mem_eq(const unsigned char *a, const char *b, int n) {
+    for (int i = 0; i < n; i++) {
+        if (a[i] != (unsigned char)b[i]) return 0;
+    }
+    return 1;
+}
+
+
+/*
+ * Returns:
+ *   NULL      -> device not present / cannot be opened
+ *   "vfat"    -> FAT12 / FAT16 / FAT32
+ *   "ext2"    -> ext2 / ext3
+ *   "ntfs"    -> NTFS
+ *   "mbr"     -> partitioned whole disk (not a raw filesystem)
+ *   "unknown" -> present, but unrecognized filesystem
+ */
+static const char *probe_dev(const char *path) {
+    unsigned char buf[2048];
+    int fd = syscall3(SYS_open, (int)path, O_RDONLY, 0);
+    if (fd < 0) {
+        return (const char *)0; /* Device not present (ENXIO/ENOENT/ENOMEDIUM) */
+    }
+
+    int n = syscall3(SYS_read, fd, (int)buf, sizeof(buf));
+    syscall1(SYS_close, fd);
+    if (n < 512) return "unknown";
+
+    /* Check ext2/ext3 superblock at offset 1024 + 56 (magic 0xEF53) */
+    if (n >= 1082 && buf[1080] == 0x53 && buf[1081] == 0xEF) {
+        return "ext2";
+    }
+
+    /* Check NTFS OEM ID at offset 3 */
+    if (mem_eq(buf + 3, "NTFS    ", 8)) {
+        return "ntfs";
+    }
+
+    /* Check FAT32 (offset 82) and FAT12/16 (offset 54) */
+    if (buf[510] == 0x55 && buf[511] == 0xAA) {
+        if (mem_eq(buf + 82, "FAT32", 5) || mem_eq(buf + 54, "FAT", 3)) {
+            return "vfat";
+        }
+        /* Has boot signature but no FAT string: likely a partitioned disk (MBR) */
+        return "mbr";
+    }
+
+    return "unknown";
+}
+
 static const char *str_str(const char *hay, const char *needle) {
     int nlen = str_len(needle);
     if (nlen == 0) return hay;
@@ -342,6 +392,16 @@ static void print_uint(unsigned long v) {
         v /= 10;
     }
     while (i--) syscall3(SYS_write, 1, (int)&tmp[i], 1);
+}
+
+
+static void print_int(int v) {
+    char buf[16];
+    int i = 0;
+    if (v < 0) { print("-"); v = -v; }
+    if (v == 0) { print("0"); return; }
+    while (v > 0) { buf[i++] = '0' + (v % 10); v /= 10; }
+    while (i--) { char c[2] = { buf[i], 0 }; print(c); }
 }
 
 static void print_pad(const char *s, int width) {
@@ -1058,8 +1118,11 @@ static int cmd_ps(int argc, char **argv) {
 static int cmd_mount(int argc, char **argv) {
     if (argc < 4) { print("usage: mount <dev> <dir> <fstype> [opts]\n"); return 0; }
     const char *opts = (argc > 4) ? argv[4] : (const char *)0;
-    if (syscall5(SYS_mount, (int)argv[1], (int)argv[2], (int)argv[3], 0, (int)opts) < 0) {
-        print("mount failed\n");
+    int ret = syscall5(SYS_mount, (int)argv[1], (int)argv[2], (int)argv[3], 0, (int)opts);
+    if (ret < 0) {
+        print("mount failed, errno=");
+        print_int(-ret);
+        print("\n");
     }
     return 0;
 }
@@ -1407,16 +1470,44 @@ static void mount_early_fs(void) {
 }
 
 static void mount_source_volume(void) {
+    static const char *candidates[] = {
+        "/dev/hda1", "/dev/sda1", "/dev/hda", "/dev/sda", 0
+    };
+
     syscall2(SYS_mkdir, (int)"/mnt", 0755);
     syscall2(SYS_mkdir, (int)"/mnt/esp", 0755);
-    if (syscall5(SYS_mount, (int)"/dev/hda1", (int)"/mnt/esp", (int)"vfat", 0,
-                 (int)"codepage=437,iocharset=iso8859-1") < 0 &&
-        syscall5(SYS_mount, (int)"/dev/hda", (int)"/mnt/esp", (int)"vfat", 0,
-                 (int)"codepage=437,iocharset=iso8859-1") < 0) {
-        print("Could not mount FAT32 source volume at /mnt/esp\n");
-    } else {
-        print("Mounted source volume at /mnt/esp\n");
+
+    for (int i = 0; candidates[i]; i++) {
+        const char *fstype = probe_dev(candidates[i]);
+        if (!fstype) {
+            continue;
+        }
+
+        print("Found ");
+        print(candidates[i]);
+        print(" type=");
+        print(fstype);
+        print("\n");
+
+        /* Only attempt mount on FAT volumes */
+        if (!mem_eq((const unsigned char *)fstype, "vfat", 4)) {
+            continue;
+        }
+
+        int ret = syscall5(SYS_mount, (int)candidates[i], (int)"/mnt/esp",
+                           (int)"vfat", 0, (int)"codepage=437,iocharset=iso8859-1");
+        if (ret == 0) {
+            print("Mounted source volume at /mnt/esp\n");
+            return;
+        }
+
+        print("  mount failed on ");
+        print(candidates[i]);
+        print(" errno=");
+        print_int(-ret);
+        print("\n");
     }
+    print("Could not mount FAT32 source volume at /mnt/esp\n");
 }
 
 static void run_rc_script(void) {
