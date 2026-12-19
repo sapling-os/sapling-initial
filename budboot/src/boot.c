@@ -105,8 +105,30 @@ static inline uint8_t inb(uint16_t port) {
 }
 
 static void serial_putc(char c) {
-    while ((inb(0x3FD) & 0x20) == 0) {}
-    outb(0x3F8, (uint8_t)c);
+    /* An absent or stalled COM1 must never block the kernel handoff. */
+    static int disabled;
+    if (disabled) return;
+    for (unsigned i = 0; i < 65536; i++) {
+        uint8_t status = inb(0x3FD);
+        if (status == 0xff) break;
+        if (status & 0x20) {
+            outb(0x3F8, (uint8_t)c);
+            return;
+        }
+    }
+    disabled = 1;
+}
+
+/* White squares at top right survive the loss of the UEFI console. */
+static void boot_mark(linux_screen_info *si, unsigned stage) {
+    if (!si->lfb_base || si->lfb_depth != 32 || si->lfb_width < 64 ||
+        si->lfb_height < 16 || si->lfb_linelength < si->lfb_width * 4) return;
+    for (unsigned y = 4; y < 16; y++) {
+        volatile uint32_t *row = (volatile uint32_t *)((UINTN)si->lfb_base +
+                                                       y * si->lfb_linelength);
+        unsigned start = si->lfb_width - 60 + stage * 18;
+        for (unsigned x = 0; x < 12; x++) row[start + x] = 0x00ffffff;
+    }
 }
 
 static void serial_puts(const char* s) {
@@ -461,6 +483,7 @@ EFI_STATUS _start(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *st) {
     UINTN desc_size = 0;
     uint32_t desc_ver = 0;
 
+    boot_mark(&bp->screen_info, 0);
     BOOLEAN exited = 0;
     for (int attempt = 0; attempt < 8; attempt++) {
         mmap_size = mmap_buf_size;
@@ -486,6 +509,7 @@ EFI_STATUS _start(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *st) {
         goto halt;
     }
 
+    boot_mark(&bp->screen_info, 1);
     serial_puts("Exited UEFI BootServices! E820 entries: ");
     serial_hex(bp->e820_entries);
     serial_puts("\n");
@@ -502,6 +526,7 @@ EFI_STATUS _start(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *st) {
     }
 
     serial_puts("Jumping to Linux 2.4 at 0x100000...\n");
+    boot_mark(&bp->screen_info, 2);
     jump_to_linux32(trampoline_phys, zp_addr, kernel_dest);
 
 halt:
