@@ -1,15 +1,15 @@
 --- a/tcc.h
 +++ b/tcc.h
-@@ -1122,4 +1122,85 @@
+@@ -1122,4 +1122,71 @@
     Bound even a looping compiler's output on slow firmware consoles. */
  #ifdef PNUT_EXE_64
 +/* Slot U display, updated without syscalls. The -Q runner can
-+ * supply a 400 x 64 pixel strip via a private read. No GOP is required.
++ * supply a 400 x 32 pixel strip via a private read. No GOP is required.
 + * C = case count, L = token line, T = token count, P = phase. */
 +struct trace_mapping { unsigned char *pixels; int stride; int padding; };
 +static struct trace_mapping strip;
 +static int panel_live, panel_cases, panel_tokens, panel_line;
-+static int last_digit[40];
++static int last_digit[20];
 +
 +static void panel_digit(int x, int digit)
 +{
@@ -19,7 +19,7 @@
 +    if (last_digit[x] == digit + 1) return;
 +    last_digit[x] = digit + 1;
 +    for (row = 0; row < 32; row++) {
-+        p = strip.pixels + (row + (x / 20) * 32) * strip.stride + (x % 20) * 80;
++        p = strip.pixels + row * strip.stride + x * 80;
 +        bits = 0;
 +        if (row >= 1 && row <= 30)
 +            bits = font[digit * 5 + (row - 1) / 6] - '0';
@@ -68,25 +68,11 @@
 +    panel_phase(0);
 +}
 +
-+/* Lower row: request bytes, nodes visited, nodes on list, heap KiB.
-+ * Draw only at phase boundaries and powers of two during long walks. */
-+void trace_heap(int phase, int bytes, int visited, int count, int used)
-+{
-+    if (!panel_live) return;
-+    panel_phase(phase);
-+    panel_number(23, 4, bytes);
-+    panel_digit(24, 14);
-+    panel_number(28, 4, visited);
-+    panel_digit(29, 14);
-+    panel_number(32, 3, count);
-+    panel_digit(33, 14);
-+    panel_number(39, 6, used / 1024);
-+}
 +
 +#define PANEL(n) panel_phase(n)
  static int eof_left;
  static char eof_log[144];
-@@ -1135,4 +1216,5 @@
+@@ -1135,4 +1202,5 @@
  #define TRACE_END(c) trace_end(c)
  #else
 +#define PANEL(n)

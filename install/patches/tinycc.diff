@@ -217,3 +217,16 @@ index 6e829ea..02b07b6 100644
          pe->reloc = new_section(pe->s1, ".reloc", SHT_PROGBITS, 0);
  
      // pe->thunk = new_section(pe->s1, ".iedat", SHT_PROGBITS, SHF_ALLOC);
+pnut writes only 32 bits through Sym.c. Clear the full union so
+free_defines sees a null token stream for macro parameters.
+--- a/tccgen.c
++++ b/tccgen.c
+@@ -489,7 +489,7 @@
+     s->v = v;
+     s->type.t = t;
+     s->type.ref = NULL;
+-#ifdef _WIN64
++#if defined(_WIN64) || defined(PNUT_EXE_64)
+     s->d = NULL;
+ #endif
+     s->c = c;
