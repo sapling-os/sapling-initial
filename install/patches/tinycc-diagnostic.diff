@@ -23,11 +23,17 @@
  
  ST_DATA CType char_pointer_type, func_old_type, int_type, size_type;
  
-@@ -5929,2 +5945,3 @@
+@@ -5832,2 +5848,5 @@
+     } else if (tok == TOK_BREAK) {
++#ifdef PNUT_EXE_64
++        if (trace_inline_active && cur_switch && cur_switch->n == 8) TRACE_U("K");
++#endif
+         /* compute jump */
+@@ -5929,2 +5948,3 @@
          cur_switch = &sw;
 +        TRACE_U("W");
          block(&a, csym, 0);
-@@ -5932,5 +5949,8 @@
+@@ -5932,5 +5952,8 @@
          a = gjmp(a); /* add implicit break */
 +        TRACE_U("E");
          /* case lookup */
@@ -36,7 +42,7 @@
          qsort(sw.p, sw.n, sizeof(void*), case_cmp);
 +        TRACE_U("R");
          for (b = 1; b < sw.n; b++)
-@@ -5943,8 +5964,11 @@
+@@ -5943,8 +5966,11 @@
          vpushv(&switchval);
 +        TRACE_U("G");
          gcase(sw.p, sw.n, &a);
@@ -48,12 +54,28 @@
 +        TRACE_U("X");
          cur_switch = saved;
          /* break label */
-@@ -5974,4 +5998,13 @@
+@@ -5953,2 +5979,5 @@
+     if (tok == TOK_CASE) {
++#ifdef PNUT_EXE_64
++        if (trace_inline_active && cur_switch && cur_switch->n == 8) TRACE_U("N");
++#endif
+         struct case_t *cr = tcc_malloc(sizeof(struct case_t));
+@@ -5974,4 +6003,27 @@
          cr->sym = ind;
++#ifdef PNUT_EXE_64
++        /* Bracket the two table growths between markers 1 and 2. */
++        if (trace_inline_active && cur_switch->n == 8) TRACE_U("A");
++        if (trace_inline_active && cur_switch->n == 16) TRACE_U("D");
++#endif
          dynarray_add(&cur_switch->p, &cur_switch->n, cr);
 +#ifdef PNUT_EXE_64
 +        if (trace_inline_active) {
 +            if (cur_switch->n == 8) TRACE_U("1");
++            if (cur_switch->n == 9) TRACE_U("9");
++            if (cur_switch->n == 10) TRACE_U("a");
++            if (cur_switch->n == 16) TRACE_U("b");
++            if (cur_switch->n == 17) TRACE_U("c");
++            if (cur_switch->n == 24) TRACE_U("d");
 +            if (cur_switch->n == 32) TRACE_U("2");
 +            if (cur_switch->n == 64) TRACE_U("3");
 +            if (cur_switch->n == 76) TRACE_U("4");
@@ -61,8 +83,12 @@
 +        }
 +#endif
          skip(':');
++#ifdef PNUT_EXE_64
++        if (trace_inline_active && cur_switch->n == 8) TRACE_U("L");
++        if (trace_inline_active && cur_switch->n == 9) TRACE_U("M");
++#endif
          is_expr = 0;
-@@ -6906,6 +6939,9 @@
+@@ -6906,6 +6958,9 @@
     'cur_text_section' */
  static void gen_function(Sym *sym)
  {
@@ -72,7 +98,7 @@
      nocode_wanted = 0;
      ind = cur_text_section->data_offset;
      /* NOTE: we patch the symbol size later */
-@@ -6921,23 +6957,39 @@
+@@ -6921,23 +6976,39 @@
      sym_push2(&local_stack, SYM_FIELD, 0, 0);
      local_scope = 1; /* for function parameters */
      gfunc_prolog(&sym->type);
@@ -112,7 +138,7 @@
      /* It's better to crash than to generate wrong code */
      cur_text_section = NULL;
      funcname = ""; /* for safety */
-@@ -6946,6 +6998,9 @@
+@@ -6946,6 +7017,9 @@
      ind = 0; /* for safety */
      nocode_wanted = 1;
      check_vstack();
@@ -122,7 +148,7 @@
  }
  
  static void gen_inline_functions(TCCState *s)
-@@ -6967,16 +7022,52 @@
+@@ -6967,16 +7041,52 @@
                     convert it to a normal function */
                  /* A-Z, a-z identify the inline table slot, not call order. */
                  TRACE_END(i < 52 ? "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" + i : "?");
@@ -155,7 +181,7 @@
 +#ifdef PNUT_EXE_64
 +                if (i == 20) {
 +                    if (eof_left) write(2, "<U>", 3);
-+                    trace_budget = 24;
++                    trace_budget = 40;
 +                    trace_inline_active = eof_left != 0;
 +                    TRACE_END("^");
 +                }
