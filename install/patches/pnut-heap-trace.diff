@@ -1,0 +1,101 @@
+--- a/portable_libc/src/stdlib.c
++++ b/portable_libc/src/stdlib.c
+@@ -27,8 +27,35 @@
+ static size_t align8(size_t n) { return (n + 7) & ~(size_t)7; }
+
++#if defined(PNUT_EXE_64) && defined(TCC_TARGET_I386)
++void trace_heap(int phase, int bytes, int visited, int count, int used);
++static int free_count;
++#define HEAP_TRACE(p) trace_heap(p, size, visited, free_count, _heap_alloc)
++
++/* Stop before following a damaged link. Count insertions and removals
++ * independently so even a multi-node cycle has a finite walk. */
++static void check_link(struct _blk *node, int visited, int size) {
++  int fault = 0;
++  if (visited > free_count) fault = 90;
++  else if ((char*)node < _heap || (char*)node > _heap + _heap_alloc - HDR) fault = 91;
++  else if (((char*)node - _heap) % 8 != 0) fault = 92;
++  else if (node->size == 0 || node->size > _heap_alloc - ((char*)node - _heap) - HDR) fault = 93;
++  else if (node == node->next) fault = 94;
++  if (fault) {
++    HEAP_TRACE(fault);
++    fprintf(stderr, "heap fault %d walk %d count %d\n", fault, visited, free_count);
++    exit(1);
++  }
++}
++#define TRACE_LIST
++#endif
++
+ void *malloc(size_t size) {
+   struct _blk **pp;
+   struct _blk *b;
+   size_t need;
++#ifdef TRACE_LIST
++  int visited = 0;
++  HEAP_TRACE(10);
++#endif
+   if (size <= 0) return 0;
+   size = align8(size);
+@@ -38,5 +65,14 @@
+   while (*pp != 0) {
+     b = *pp;
++#ifdef TRACE_LIST
++    visited++;
++    if ((visited & (visited - 1)) == 0) HEAP_TRACE(11);
++    check_link(b, visited, size);
++#endif
+     if (b->size >= size) {
++#ifdef TRACE_LIST
++      HEAP_TRACE(12);
++      free_count--;
++#endif
+       *pp = b->next;
+       b->size = size;
+@@ -46,4 +82,8 @@
+   }
+
++#ifdef TRACE_LIST
++  HEAP_TRACE(13);
++  if (_heap_alloc + need > HEAP_SIZE) HEAP_TRACE(95);
++#endif
+   if (_heap_alloc + need > HEAP_SIZE) return 0;
+   b = (struct _blk*)(_heap + _heap_alloc);
+@@ -58,4 +98,8 @@
+   struct _blk *prev;
+   char *end;
++#ifdef TRACE_LIST
++  int visited;
++  int size = 0;
++#endif
+   if (ptr == 0) return;
+   b = (struct _blk*)((char*)ptr - HDR);
+@@ -68,9 +112,21 @@
+       prev = 0;
+       cur = _free_list;
++#ifdef TRACE_LIST
++      visited = 0;
++      HEAP_TRACE(14);
++      while (cur != 0) {
++        visited++;
++        check_link(cur, visited, size);
++        if ((char*)cur + cur->size + HDR == _heap + _heap_alloc) break;
++#else
+       while (cur != 0 && (char*)cur + cur->size + HDR != _heap + _heap_alloc) {
++#endif
+         prev = cur;
+         cur = cur->next;
+       }
+       if (cur == 0) break;
++#ifdef TRACE_LIST
++      free_count--;
++#endif
+       if (prev == 0) _free_list = cur->next; else prev->next = cur->next;
+       _heap_alloc = (char*)cur - _heap;
+@@ -79,4 +135,7 @@
+   }
+
++#ifdef TRACE_LIST
++  free_count++;
++#endif
+   b->next = _free_list;
+   _free_list = b;

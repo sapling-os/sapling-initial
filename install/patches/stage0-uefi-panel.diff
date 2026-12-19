@@ -4,7 +4,7 @@
  }
 
 +/* Diagnostic read on fd 4095 in the -Q self-build only. Return the
-+ * address and byte stride of a 400 x 32 strip, or zero for text only.
++ * address and byte stride of a 400 x 64 strip, or zero for text only.
 + * The runner and compiler share the firmware address space. */
 +struct trace_info {
 +    uint32_t version;
