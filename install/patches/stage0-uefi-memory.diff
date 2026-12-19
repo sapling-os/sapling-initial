@@ -1,13 +1,9 @@
 --- a/M2libc/amd64/uefi/bootstrap.c
 +++ b/M2libc/amd64/uefi/bootstrap.c
-@@ -537,3 +537,3 @@
- 		}
+@@ -588 +588 @@ void* malloc(int size)
 -		_brk_ptr = _malloc_ptr + pages * PAGE_SIZE;
 +		_brk_ptr = _malloc_ptr + (pages * PAGE_SIZE);
- 	}
 --- a/amd64/mescc-tools-full-kaem.kaem
 +++ b/amd64/mescc-tools-full-kaem.kaem
-@@ -10,2 +10,3 @@
- ./${ARCH_DIR}/artifact/M2.efi --architecture ${ARCH} \
+@@ -10,0 +11 @@
 +	--max-string 512 \
- 	-f ./M2libc/sys/types.h \

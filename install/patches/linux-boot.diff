@@ -1,8 +1,6 @@
 --- a/arch/i386/kernel/head.S
 +++ b/arch/i386/kernel/head.S
-@@ -55,4 +55,29 @@
- 	movl %eax,%fs
- 	movl %eax,%gs
+@@ -56,0 +57,25 @@ startup_32:
 +	/* Budboot: first square below the loader text, before paging. */
 +	cmpb $0x23,15(%esi)
 +	jne 8f
@@ -28,13 +26,23 @@
 +	jnz 7b
 +	xorl %ebp,%ebp
 +8:
- #ifdef CONFIG_SMP
- 	orw %bx,%bx
 --- a/init/main.c
 +++ b/init/main.c
-@@ -351,4 +351,22 @@
-  */
- 
+@@ -168,0 +169,2 @@ void __init calibrate_delay(void)
++	unsigned int timeout;
++	extern void start_local_timer(void);
+@@ -176,2 +178,8 @@ void __init calibrate_delay(void)
+-		while (ticks == jiffies)
+-			/* nothing */;
++		timeout = 20000000;
++		while (ticks == jiffies) {
++			if (!--timeout) {
++				start_local_timer();
++				timeout = 20000000;
++			}
++			__asm__ __volatile__("rep; nop");
++		}
+@@ -352,0 +361,18 @@ static void rest_init(void)
 +/* Continue the physical entry marker after setup_arch installs paging. */
 +void __init boot_square(unsigned int n)
 +{
@@ -53,47 +61,23 @@
 +	}
 +}
 +
- asmlinkage void __init start_kernel(void)
- {
-@@ -362,11 +380,15 @@
- 	printk(linux_banner);
- 	setup_arch(&command_line);
+@@ -363,0 +390 @@ asmlinkage void __init start_kernel(void
 +	boot_square(1);
- 	printk("Kernel command line: %s\n", saved_command_line);
- 	parse_options(command_line);
- 	trap_init();
- 	init_IRQ();
+@@ -367,0 +395 @@ asmlinkage void __init start_kernel(void
 +	boot_square(2);
- 	sched_init();
- 	softirq_init();
+@@ -369,0 +398 @@ asmlinkage void __init start_kernel(void
 +	boot_square(3);
- 	time_init();
+@@ -370,0 +400 @@ asmlinkage void __init start_kernel(void
 +	boot_square(4);
- 
- 	/*
-@@ -376,4 +398,5 @@
- 	 */
- 	console_init();
+@@ -377,0 +408 @@ asmlinkage void __init start_kernel(void
 +	boot_square(5);
- #ifdef CONFIG_MODULES
- 	init_modules();
-@@ -391,5 +414,11 @@
- 	kmem_cache_init();
- 	sti();
+@@ -392,0 +424 @@ asmlinkage void __init start_kernel(void
 +	boot_square(6);
-+	{
-+		extern void check_boot_ticks(int);
-+		check_boot_ticks(strstr(saved_command_line, "sapling_lapic") != NULL);
-+	}
- 	calibrate_delay();
+@@ -393,0 +426 @@ asmlinkage void __init start_kernel(void
 +	boot_square(7);
- #ifdef CONFIG_BLK_DEV_INITRD
- 	if (initrd_start && !initrd_below_start_ok &&
 --- a/arch/i386/kernel/time.c
 +++ b/arch/i386/kernel/time.c
-@@ -643,4 +643,91 @@
-  * we later on can estimate the time of day more exactly.
-  */
+@@ -644,0 +645,75 @@ static int use_tsc;
 +/* The legacy PIC may never receive PIT interrupts on UEFI systems.
 + * Reuse the IRQ0 entry and timer action with a local periodic source. */
 +static int local_ticks, x2mode;
@@ -124,21 +108,10 @@
 +
 +extern void boot_square(unsigned int);
 +
-+static int __init ticks_running(void)
-+{
-+	unsigned long start = jiffies;
-+	unsigned int i;
-+	for (i = 0; i < 20000000; i++) {
-+		if (jiffies - start >= 3) return 1;
-+		__asm__ __volatile__("rep; nop");
-+	}
-+	return 0;
-+}
-+
-+void __init check_boot_ticks(int force)
++void __init start_local_timer(void)
 +{
 +	unsigned int base, high, start, now, period, i, khz = cpu_khz;
-+	if (!force && ticks_running()) return;
++	if (local_ticks) goto failed;
 +	boot_square(14);
 +	if (!cpu_has_apic || !cpu_has_tsc) goto failed;
 +	/* If PIT channel 2 failed too, use the CPU base frequency. */
@@ -173,7 +146,6 @@
 +	tick_enable(0);
 +	tick_write(0x380, period);
 +	sti();
-+	if (!ticks_running()) goto failed;
 +	boot_square(15);
 +	printk("Using local APIC timer for IRQ0 (%u counts per tick)\n", period);
 +	return;
@@ -181,20 +153,12 @@
 +	panic("No working boot timer");
 +}
 +
- static void timer_interrupt(int irq, void *dev_id, struct pt_regs *regs)
- {
-@@ -656,5 +743,7 @@
- 	write_lock(&xtime_lock);
- 
+@@ -658 +733,3 @@ static void timer_interrupt(int irq, voi
 -	if(use_cyclone)
 +	if (local_ticks) {
 +		rdtscl(last_tsc_low);
 +	} else if(use_cyclone)
- 		mark_timeoffset_cyclone();
- 	else if (use_tsc) {
-@@ -721,25 +810,26 @@
- 
- 	spin_lock(&rtc_lock);
+@@ -723,11 +800,14 @@ unsigned long get_cmos_time(void)
 -	/* The Linux interpretation of the CMOS clock register contents:
 -	 * When the Update-In-Progress (UIP) flag goes from 1 to 0, the
 -	 * RTC registers show the second which has precisely just started.
@@ -220,7 +184,7 @@
 +		year = SNAP_READ(RTC_YEAR);
 +		if (sec == SNAP_READ(RTC_SECONDS) &&
 +		    !(SNAP_READ(RTC_FREQ_SELECT) & RTC_UIP))
- 			break;
+@@ -735,9 +815,7 @@ unsigned long get_cmos_time(void)
 -	do { /* Isn't this overkill ? UIP above should guarantee consistency */
 -		sec = CMOS_READ(RTC_SECONDS);
 -		min = CMOS_READ(RTC_MINUTES);
@@ -237,55 +201,23 @@
 +	}
 +	if (RTC_ALWAYS_BCD || !(SNAP_READ(RTC_CONTROL) & RTC_DM_BINARY))
 +#undef SNAP_READ
- 	  {
- 	    BCD_TO_BIN(sec);
-@@ -794,5 +884,6 @@
- 		count = 0;
- 		do {
+@@ -796 +874,2 @@ static unsigned long __init calibrate_ts
 -			count++;
 +			/* Some firmware leaves PIT channel 2 unavailable. */
 +			if (++count == 1000000) goto bad_ctc;
- 		} while ((inb(0x61) & 0x20) == 0);
- 		rdtsc(endlow,endhigh);
-@@ -835,9 +926,13 @@
- }
- 
-+extern void boot_square(unsigned int);
-+
- void __init time_init(void)
- {
- 	extern int x86_udelay_tsc;
- 	
+@@ -840,0 +920 @@ void __init time_init(void)
 +	boot_square(8);
- 	xtime.tv_sec = get_cmos_time();
+@@ -841,0 +922 @@ void __init time_init(void)
 +	boot_square(9);
- 	xtime.tv_usec = 0;
- 
-@@ -868,4 +963,5 @@
-  
-  	dodgy_tsc();
+@@ -869,0 +951 @@ void __init time_init(void)
 +	boot_square(10);
- 
-  	if(use_cyclone)
-@@ -874,4 +970,5 @@
- 	if (cpu_has_tsc) {
- 		unsigned long tsc_quotient = calibrate_tsc();
+@@ -875,0 +958 @@ void __init time_init(void)
 +		boot_square(11);
- 		if (tsc_quotient) {
- 			fast_gettimeoffset_quotient = tsc_quotient;
-@@ -922,5 +1019,7 @@
- 	setup_irq(CO_IRQ_TIMER, &irq0);
- #else
+@@ -923,0 +1007 @@ void __init time_init(void)
 +	boot_square(12);
- 	setup_irq(0, &irq0);
+@@ -924,0 +1009 @@ void __init time_init(void)
 +	boot_square(13);
- #endif
- }
 --- a/include/asm/fixmap.h
 +++ b/include/asm/fixmap.h
-@@ -50,4 +50,5 @@
-  */
- enum fixed_addresses {
+@@ -51,0 +52 @@ enum fixed_addresses {
 +	FIX_BOOT_TIMER,
- #ifdef CONFIG_X86_LOCAL_APIC
- 	FIX_APIC_BASE,	/* local (CPU) APIC) -- required for SMP or not */

@@ -1,7 +1,6 @@
 --- a/posix-runner/posix-runner.c
 +++ b/posix-runner/posix-runner.c
-@@ -12,17 +12,26 @@
- #include <bootstrappable.h>
+@@ -13,15 +13,24 @@
 
 -#define PT_PRESENT 0
 -#define PT_WRITABLE 1
@@ -34,9 +33,7 @@
 +    exit(status);
 +}
 
- #define MAX_MEMORY_PER_PROC (1024 * 1024 * 1024)
-@@ -60,16 +69,4 @@
- void* _fork_stack_pointer;
+@@ -61,14 +70,2 @@
  void* _fork_frame_pointer;
 -
 -void* get_cr3()
@@ -51,79 +48,57 @@
 -    "mov_cr3,rax");
 -}
 
- void* _get_stack()
-@@ -201,5 +198,5 @@
-     if (file_data == NULL) {
+@@ -200,3 +197,3 @@
          fputs("Could not allocate memory to load ELF file.\n", stderr);
 -        exit(1);
 +        runner_exit(1);
      }
-     got = 0;
-@@ -213,5 +210,5 @@
-     if (got != file_size) {
+@@ -212,3 +209,3 @@
          fputs("Could not read complete ELF file.\n", stderr);
 -        exit(1);
 +        runner_exit(1);
      }
-
-@@ -253,5 +250,5 @@
-     if (image == NULL) {
+@@ -244,3 +241,3 @@
          fputs("Could not allocate memory to load ELF file.\n", stderr);
 -        exit(1);
 +        runner_exit(1);
      }
-
-@@ -360,5 +357,5 @@
-         fputs(int2str(fd, 10, FALSE), stderr);
+@@ -349,3 +346,3 @@
          fputs("\n", stderr);
 -        exit(6);
 +        runner_exit(6);
      }
-
-@@ -440,5 +437,5 @@
-     if (current_process->saved_stack.address == NULL ) {
+@@ -421,3 +418,3 @@
          fputs("Could not allocate memory for saved process stack.\n", stderr);
 -        exit(1);
 +        runner_exit(1);
      }
-     memcpy(current_process->saved_stack.address, current_process->saved_stack_pointer, current_process->saved_stack.length);
-@@ -447,5 +444,5 @@
-     if (_saved_memory + MAX_SAVED_PROCESS_MEMORY < current_process->saved_memory.address + current_process->saved_memory.length) {
+@@ -428,3 +425,3 @@
          fputs("Insufficient memory for saved process memory.\n", stderr);
 -        exit(1);
 +        runner_exit(1);
      }
-     memcpy(current_process->saved_memory.address, _brk, current_process->saved_memory.length);
-@@ -455,5 +452,5 @@
-     if (current_process->saved_program.address == NULL ) {
+@@ -436,3 +433,3 @@
          fputs("Could not allocate memory for saved process.\n", stderr);
 -        exit(1);
 +        runner_exit(1);
      }
-     memcpy(current_process->saved_program.address, current_process->program.address, current_process->saved_program.length);
-@@ -469,5 +466,5 @@
-         if (new == NULL) {
+@@ -450,3 +447,3 @@
              fputs("Could not allocate memory for new process metadata.\n", stderr);
 -            exit(1);
 +            runner_exit(1);
          }
-         new->saved_memory.address = current_process->saved_memory.address + current_process->saved_memory.length;
-@@ -515,5 +512,5 @@
-
+@@ -496,3 +493,3 @@
      if (current_process->parent == NULL) {
 -        exit(value);
 +        runner_exit(value);
      }
-     current_process->parent->child_exit_code = value;
-@@ -584,5 +581,5 @@
-     if (syscall_table == NULL) {
+@@ -565,3 +562,3 @@
          fputs("Could not allocate memory for syscall table.\n", stderr);
 -        exit(1);
 +        runner_exit(1);
      }
-     syscall_table[0] = sys_read;
-@@ -618,7 +615,8 @@
- }
+@@ -599,5 +596,6 @@
 
 -void wrmsrl(unsigned msr, long value)
 -{
@@ -133,9 +108,7 @@
 +    /* WRMSR consumes only the low 32 bits of each argument. */
 +    wrmsr(msr, value, value >> 32);
  }
-
-@@ -628,7 +626,26 @@
-         "mov_rcx,[rcx]"
+@@ -609,5 +607,24 @@
          "rdmsr"
 -        "shr_rdx, !20"
 +        "shl_rdx,32"
@@ -161,9 +134,7 @@
 +{
 +    asm("mov_rax, %0" "mov_ax,ss");
  }
-
-@@ -637,11 +654,5 @@
-     FUNCTION process_syscall = syscall_table[syscall];
+@@ -618,9 +635,3 @@
      if (process_syscall != NULL) {
 -        long rval;
 -        __uefi_1(prev_tpl, _system->boot_services->restore_tpl);
@@ -174,9 +145,7 @@
 -        return rval;
 +        return process_syscall(arg1, arg2, arg3, arg4, arg5, arg6);
      }
-     /* Unsupported syscall */
-@@ -651,9 +662,14 @@
- void entry_syscall()
+@@ -632,7 +643,12 @@
  {
 -    /* Fix SS register */
 +    /* FMASK clears IF before the first instruction. Restore the firmware
@@ -191,9 +160,7 @@
 +        "sti"
 +        ":_syscall_if_ready"
      );
-     /* Save registers */
-@@ -698,12 +714,9 @@
- int main(int argc, char** argv, char** envp)
+@@ -679,10 +695,7 @@
  {
 -    uefi_page_table = get_cr3();
 -    page_table = uefi_page_table;
@@ -205,9 +172,7 @@
 -        exit(1);
 +        runner_exit(1);
      }
-
-@@ -737,19 +750,23 @@
-     }
+@@ -717,17 +730,21 @@
 
 -    prev_tpl = __uefi_1(TPL_HIGH_LEVEL, _system->boot_services->raise_tpl);
 +    /* The guest shares the firmware page tables. Stay at the caller's
@@ -240,26 +205,19 @@
      jump(current_process->entry_point, argc - 1, argv + sizeof(char *), envp);
 +    restore_syscalls();
 
-     return 1;
 --- a/M2libc/amd64/amd64_defs.M1
 +++ b/M2libc/amd64/amd64_defs.M1
-@@ -124,4 +124,6 @@
- DEFINE mov_r10,[r10] 4D8B12
+@@ -125,2 +125,4 @@
  DEFINE mov_ss,eax 8ED0
 +DEFINE mov_ax,cs 668CC8
 +DEFINE mov_ax,ss 668CD0
  DEFINE movzx_rax,al 480FB6C0
- DEFINE movsxd_rax,eax 4863C0
-@@ -175,4 +177,5 @@
- DEFINE sal_rax, 48C1E0
+@@ -176,2 +178,3 @@
  DEFINE shr_rdx, 48C1EA
 +DEFINE shl_rdx,32 48C1E220
  DEFINE shl_rax,cl 48D3E0
- DEFINE sal_rax,cl 48D3E0
-@@ -201,4 +204,6 @@
- DEFINE sub_rsp,r14 4C29F4
+@@ -202,2 +205,4 @@
  DEFINE sub_rsp,r15 4C29FC
 +DEFINE sti FB
 +DEFINE test_r11d, 41F7C3
  DEFINE syscall 0F05
- DEFINE test_rax,rax 4885C0

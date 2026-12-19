@@ -59,10 +59,6 @@ mknod hda b 3 0
 sif hda mode 060600
 mknod hda1 b 3 1
 sif hda1 mode 060600
-mknod sda b 8 0
-sif sda mode 060600
-mknod sda1 b 8 1
-sif sda1 mode 060600
 quit
 EOF
 then

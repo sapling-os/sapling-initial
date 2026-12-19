@@ -1,11 +1,7 @@
 --- a/M2libc/uefi/uefi.c
 +++ b/M2libc/uefi/uefi.c
-@@ -24,7 +24,7 @@
- #include <uefi/string_p.h>
- 
+@@ -26,3 +26,3 @@
  #define PAGE_SIZE 4096
 -#define USER_STACK_SIZE 8388608
 +#define USER_STACK_SIZE (32 * 1024 * 1024)
  #define EFI_OPEN_PROTOCOL_BY_HANDLE_PROTOCOL 1
- #define EFI_FILE_MODE_READ 1
- #define EFI_FILE_MODE_WRITE 2

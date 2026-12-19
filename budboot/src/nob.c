@@ -72,10 +72,6 @@ static bool build_all(Nob_Cmd *cmd) {
         "sif hda mode 060600\n"
         "mknod hda1 b 3 1\n"
         "sif hda1 mode 060600\n"
-        "mknod sda b 8 0\n"
-        "sif sda mode 060600\n"
-        "mknod sda1 b 8 1\n"
-        "sif sda1 mode 060600\n"
         "quit\n"
         "EOF"
     );

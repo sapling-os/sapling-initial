@@ -1407,20 +1407,16 @@ static void mount_early_fs(void) {
 }
 
 static void mount_source_volume(void) {
-    static const char *candidates[] = {
-        "/dev/hda1", "/dev/sda1", "/dev/hda", "/dev/sda", 0
-    };
-
     syscall2(SYS_mkdir, (int)"/mnt", 0755);
     syscall2(SYS_mkdir, (int)"/mnt/esp", 0755);
-    for (int i = 0; candidates[i]; i++) {
-        if (syscall5(SYS_mount, (int)candidates[i], (int)"/mnt/esp", (int)"vfat", 0,
-                     (int)"codepage=437,iocharset=iso8859-1") == 0) {
-            print("Mounted source volume at /mnt/esp\n");
-            return;
-        }
+    if (syscall5(SYS_mount, (int)"/dev/hda1", (int)"/mnt/esp", (int)"vfat", 0,
+                 (int)"codepage=437,iocharset=iso8859-1") < 0 &&
+        syscall5(SYS_mount, (int)"/dev/hda", (int)"/mnt/esp", (int)"vfat", 0,
+                 (int)"codepage=437,iocharset=iso8859-1") < 0) {
+        print("Could not mount FAT32 source volume at /mnt/esp\n");
+    } else {
+        print("Mounted source volume at /mnt/esp\n");
     }
-    print("Could not mount FAT32 source volume at /mnt/esp\n");
 }
 
 static void run_rc_script(void) {
@@ -1432,51 +1428,18 @@ static void run_rc_script(void) {
     }
 }
 
-static void shell_loop(void) {
-    char buf[LINE_MAX];
-    for (;;) {
-        char cwd[PATH_MAX];
-        reap_zombies();
-
-        print("init:");
-        if (syscall2(SYS_getcwd, (int)cwd, sizeof(cwd)) > 0) {
-            print(cwd);
-        } else {
-            print("?");
-        }
-        print("# ");
-
-        int n = syscall3(SYS_read, 0, (int)buf, sizeof(buf) - 1);
-        if (n <= 0) {
-            if (syscall0(SYS_getpid) != 1) return;
-            syscall0(SYS_pause);
-            continue;
-        }
-        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
-        buf[n] = '\0';
-        dispatch(buf);
-    }
-}
-
-static void spawn_serial_shell(void) {
+/* Both consoles use the same command loop below. */
+static int open_serial_shell(void) {
     int probe = syscall3(SYS_open, (int)"/dev/tty0", O_RDWR, 0);
-    if (probe < 0) return;
+    if (probe < 0) return 0;
     syscall1(SYS_close, probe);
-
-    int pid = syscall0(SYS_fork);
-    if (pid != 0) return;
+    if (syscall0(SYS_fork) != 0) return 0;
 
     int fd = syscall3(SYS_open, (int)"/dev/ttyS0", O_RDWR, 0);
     if (fd < 0) syscall1(SYS_exit, 0);
-    syscall2(SYS_dup2, fd, 0);
-    syscall2(SYS_dup2, fd, 1);
-    syscall2(SYS_dup2, fd, 2);
+    for (int i = 0; i < 3; i++) syscall2(SYS_dup2, fd, i);
     if (fd > 2) syscall1(SYS_close, fd);
-
-    print("\nBUDBOOT SERIAL SHELL\n");
-    print("Type 'help' for available commands.\n\n");
-    shell_loop();
-    syscall1(SYS_exit, 0);
+    return 1;
 }
 
 int c_main(int argc, char **argv, char **envp) {
@@ -1505,12 +1468,36 @@ int c_main(int argc, char **argv, char **envp) {
         mount_source_volume();
         run_rc_script();
 
-        spawn_serial_shell();
-
-        print("\nBUDBOOT INIT SHELL (PID 1)\n");
+        if (open_serial_shell()) {
+            my_pid = syscall0(SYS_getpid);
+            print("\nBUDBOOT SERIAL SHELL\n");
+        } else {
+            print("\nBUDBOOT INIT SHELL (PID 1)\n");
+        }
         print("Type 'help' for available commands.\n\n");
     }
 
-    shell_loop();
-    return last_status;
+    char buf[LINE_MAX];
+    for (;;) {
+        char cwd[PATH_MAX];
+        reap_zombies();
+
+        print("init:");
+        if (syscall2(SYS_getcwd, (int)cwd, sizeof(cwd)) > 0) {
+            print(cwd);
+        } else {
+            print("?");
+        }
+        print("# ");
+
+        int n = syscall3(SYS_read, 0, (int)buf, sizeof(buf) - 1);
+        if (n <= 0) {
+            if (my_pid != 1) return last_status; /* EOF in subshell */
+            syscall0(SYS_pause);
+            continue;
+        }
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+        buf[n] = '\0';
+        dispatch(buf);
+    }
 }
